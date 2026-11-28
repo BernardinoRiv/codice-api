@@ -8,6 +8,7 @@ import com.codice.sra.security.JwtService;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.context.request.RequestContextHolder;
@@ -39,6 +40,7 @@ public class GrupoService {
     private final AulaRepository aulaRepository;
     private final EstadoGrupoRepository estadoGrupoRepository;
     private final JwtService jwtService;
+    private final AuditoriaService auditoriaService;
 
     public List<InscripcionResponseDTO> obtenerInscripcionesConEstudiantes(Long idGrupo) {
         return inscripcionRepository.findByGrupoIdGrupo(idGrupo).stream()
@@ -237,7 +239,17 @@ public class GrupoService {
 
     @Transactional(rollbackFor = Exception.class)
     public SeccionResponseDTO aperturarSeccionPorPlantilla(AperturaSeccionRequestDTO request) {
+        return crearSeccionPorPlantilla(request, false);
+    }
 
+    @PreAuthorize("hasRole('ADMINISTRADOR')")
+    @Transactional(rollbackFor = Exception.class)
+    public SeccionResponseDTO aperturarSeccionExtraordinaria(AperturaSeccionRequestDTO request) {
+        return crearSeccionPorPlantilla(request, true);
+    }
+
+    private SeccionResponseDTO crearSeccionPorPlantilla(
+            AperturaSeccionRequestDTO request, boolean extraordinaria) {
         ServletRequestAttributes attrs = (ServletRequestAttributes) RequestContextHolder.getRequestAttributes();
         if (attrs != null) {
             HttpServletRequest httpRequest = attrs.getRequest();
@@ -268,7 +280,14 @@ public class GrupoService {
 
         String estadoCiclo = ciclo.getEstadoCiclo().getEstadoCiclo().trim().toUpperCase();
 
-        if (!"PLANIFICACION".equals(estadoCiclo)) {
+        if (extraordinaria) {
+            if (!"PLANIFICADO".equals(estadoCiclo) && !"ACTIVO".equals(estadoCiclo)) {
+                throw GrupoException.reglaNegocio(String.format(
+                        "La apertura extraordinaria requiere un ciclo PLANIFICADO o ACTIVO. "
+                                + "El ciclo '%s' está en estado '%s'.",
+                        ciclo.getCodigoCiclo(), estadoCiclo));
+            }
+        } else if (!"PLANIFICACION".equals(estadoCiclo)) {
             throw GrupoException.reglaNegocio(String.format(
                     "Operación rechazada: No se pueden aperturar secciones en el ciclo '%s' porque su estado es '%s'. " +
                             "La oferta académica únicamente puede aperturarse sobre ciclos en estado 'PLANIFICACION'.",
@@ -408,6 +427,19 @@ public class GrupoService {
                     .aula(aulaFisica != null ? aulaFisica.getCodigoAula() : "Virtual")
                     .enlaceVirtual(horarioPersistido.getEnlaceVirtual())
                     .build());
+        }
+
+        if (extraordinaria) {
+            auditoriaService.registrarEvento(
+                    "APERTURA_EXTRAORDINARIA_SECCION",
+                    "grupos",
+                    grupoPersistido.getIdGrupo(),
+                    String.format(
+                            "Sección %s abierta en el ciclo %s (%s). Materia ID %d, docente ID %d, "
+                                    + "sede ID %d, aula %s, cupo %d.",
+                            grupoPersistido.getCodigoGrupo(), ciclo.getCodigoCiclo(), estadoCiclo,
+                            materia.getIdMateria(), docente.getIdDocente(), sede.getIdSede(),
+                            aulaFisica != null ? aulaFisica.getCodigoAula() : "virtual", cupoFinal));
         }
 
         return SeccionResponseDTO.builder()

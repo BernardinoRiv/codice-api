@@ -143,4 +143,20 @@ public class GrupoController {
         log.info("REST: Modificación de sección ID [{}]", idGrupo);
         return ResponseEntity.ok(grupoService.editarGrupo(idGrupo, request));
     }
+
+    @PostMapping("/aperturar-extraordinaria")
+    @PreAuthorize("hasRole('ADMINISTRADOR')")
+    @Operation(summary = "Abrir una sección adicional en un ciclo planificado o activo")
+    public ResponseEntity<SeccionResponseDTO> aperturarSeccionExtraordinaria(
+            @Valid @RequestBody AperturaSeccionRequestDTO request) {
+
+        SeccionResponseDTO nuevaSeccion = grupoService.aperturarSeccionExtraordinaria(request);
+
+        URI location = ServletUriComponentsBuilder.fromCurrentRequest()
+                .path("/{id}")
+                .buildAndExpand(nuevaSeccion.getIdGrupo())
+                .toUri();
+
+        return ResponseEntity.created(location).body(nuevaSeccion);
+    }
 }

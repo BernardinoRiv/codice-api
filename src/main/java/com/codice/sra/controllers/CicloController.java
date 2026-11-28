@@ -64,6 +64,12 @@ public class CicloController {
         return ResponseEntity.ok(cicloService.listarCiclosEnPlanificacion());
     }
 
+    @GetMapping("/gestion")
+    @PreAuthorize("hasAnyRole('ADMINISTRADOR', 'REGISTRO_ACADEMICO', 'EMPLEADO')")
+    public ResponseEntity<List<CicloPlanificacionDTO>> listarCiclosParaGestion() {
+        return ResponseEntity.ok(cicloService.listarCiclosParaGestion());
+    }
+
     // Botón: "Confirmar Planificación"
     @PatchMapping("/{idCiclo}/confirmar-planificacion")
     @PreAuthorize("hasRole('ADMINISTRADOR') or hasRole('EMPLEADO')")

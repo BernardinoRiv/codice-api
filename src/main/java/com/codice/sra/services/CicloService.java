@@ -173,7 +173,16 @@ public class CicloService {
      */
     @Transactional(readOnly = true)
     public List<CicloPlanificacionDTO> listarCiclosEnPlanificacion() {
-        return cicloRepository.findAllEnPlanificacion().stream()
+        return convertirCiclosParaTabla(cicloRepository.findAllEnPlanificacion());
+    }
+
+    @Transactional(readOnly = true)
+    public List<CicloPlanificacionDTO> listarCiclosParaGestion() {
+        return convertirCiclosParaTabla(obtenerTodosLosCiclos());
+    }
+
+    private List<CicloPlanificacionDTO> convertirCiclosParaTabla(List<Ciclo> ciclos) {
+        return ciclos.stream()
                 .map(c -> new CicloPlanificacionDTO(
                         c.getIdCiclo(),
                         c.getCodigoCiclo(),
@@ -181,7 +190,7 @@ public class CicloService {
                         c.getNumeroCiclo(),
                         c.getFechaInicio(),
                         c.getFechaFin(),
-                        c.getEstadoCiclo() != null ? c.getEstadoCiclo().getEstadoCiclo() : "PLANIFICACION",
+                        c.getEstadoCiclo() != null ? c.getEstadoCiclo().getEstadoCiclo() : "DESCONOCIDO",
                         (long) (c.getGrupos() != null ? c.getGrupos().size() : 0)
                 ))
                 .toList();
