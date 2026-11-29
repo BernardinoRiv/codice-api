@@ -3,15 +3,19 @@ package com.codice.sra.services;
 import com.codice.sra.dtos.AlertaSeguridadDTO;
 import jakarta.mail.MessagingException;
 import jakarta.mail.internet.MimeMessage;
+import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 import org.springframework.core.io.ByteArrayResource;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.web.util.HtmlUtils;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 
 @Slf4j
@@ -373,6 +377,94 @@ public class EmailService {
         }
     }
 
+    public void enviarRecordatorioActivacionCiclo(
+            String destinatario, String codigoCiclo, OffsetDateTime fechaActivacion) {
+        String contenido = """
+                <p>La activación automática del ciclo <strong>%s</strong> sigue pendiente.</p>
+                <div class="highlight-box">
+                    <p><strong>Fecha y hora programadas:</strong> %s (El Salvador).</p>
+                </div>
+                <p>Puedes revisar o cancelar la programación en Gestión de ciclos.</p>
+                """.formatted(HtmlUtils.htmlEscape(codigoCiclo), formatearFechaCiclo(fechaActivacion));
+
+        enviarCorreoAdministradorCiclos(
+                destinatario, "Códice SRA - Próxima activación del ciclo " + codigoCiclo,
+                "Próxima activación de ciclo", contenido, null, null);
+    }
+
+    public void enviarResultadoActivacionCiclo(
+            String destinatario, String codigoCiclo, OffsetDateTime fechaIntento,
+            boolean activado, String detalle) {
+        enviarResultadoActivacionCiclo(destinatario, codigoCiclo, fechaIntento, activado, detalle, null);
+    }
+
+    public void enviarResultadoActivacionCiclo(
+            String destinatario, String codigoCiclo, OffsetDateTime fechaIntento,
+            boolean activado, String detalle, byte[] informeAranceles) {
+        String titulo = activado ? "Ciclo activado" : "No se pudo activar el ciclo";
+        byte[] adjunto = activado ? informeAranceles : null;
+        String contenido = """
+                <div class="highlight-box">
+                    <p><strong>Ciclo:</strong> %s</p>
+                    <p><strong>Fecha y hora:</strong> %s (El Salvador).</p>
+                    <p>%s</p>
+                </div>
+                %s
+                """.formatted(
+                HtmlUtils.htmlEscape(codigoCiclo),
+                formatearFechaCiclo(fechaIntento),
+                HtmlUtils.htmlEscape(detalle),
+                adjunto == null ? "" : "<p>Se adjunta el informe de aranceles configurados para el ciclo.</p>");
+
+        enviarCorreoAdministradorCiclos(
+                destinatario, "Códice SRA - " + titulo + " " + codigoCiclo,
+                titulo, contenido, "Aranceles_" + codigoCiclo + ".pdf", adjunto);
+    }
+
+    private String formatearFechaCiclo(OffsetDateTime fecha) {
+        return fecha.atZoneSameInstant(ZoneId.of("America/El_Salvador"))
+                .format(DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm"));
+    }
+
+    private void enviarCorreoAdministradorCiclos(
+            String destinatario, String asunto, String titulo, String contenido,
+            String nombreAdjunto, byte[] adjunto) {
+        if (destinatario == null || destinatario.isBlank()) {
+            throw new IllegalStateException(
+                    "El administrador de la programación no tiene correo institucional.");
+        }
+
+        try {
+            MimeMessage mensaje = mailSender.createMimeMessage();
+            MimeMessageHelper helper = new MimeMessageHelper(mensaje, adjunto != null, "UTF-8");
+            helper.setTo(destinatario.trim());
+            helper.setSubject(asunto);
+            helper.setText("""
+                    <!DOCTYPE html><html><head><meta charset="UTF-8"><style>%s</style></head><body>
+                        <div class="email-container">
+                            <div class="email-header">
+                                <img src="https://www.uma.edu.sv/regionales/san-miguel/assets/logo25.png" alt="Escudo UMA">
+                            </div>
+                            <div class="email-body">
+                                <h2>%s</h2>
+                                %s
+                                <p>Atentamente,<br><strong>Sistema de Registro Académico - UMA</strong></p>
+                            </div>
+                            <div class="email-footer">Universidad Modular Abierta (UMA).</div>
+                        </div>
+                    </body></html>
+                    """.formatted(CSS_BASE, HtmlUtils.htmlEscape(titulo), contenido), true);
+
+            if (adjunto != null) {
+                helper.addAttachment(nombreAdjunto, new ByteArrayResource(adjunto), "application/pdf");
+            }
+
+            mailSender.send(mensaje);
+        } catch (MessagingException ex) {
+            throw new IllegalStateException("No se pudo preparar el correo de activación del ciclo.", ex);
+        }
+    }
+
     // 8. Recordatorio a Docentes (Cierre de Actas)
     @Async
     public void enviarRecordatorioDocenteNotas(String correoDestino, String nombreDocente, String materia, String evaluacion, String fechaLimite, int notasBorrador) {
@@ -412,65 +504,6 @@ public class EmailService {
         }
     }
 
-//    public void enviarBoletaPreMatriculaNpe(
-//            String correoDestinatario,
-//            String nombreAspirante,
-//            String npe,
-//            BigDecimal monto,
-//            LocalDate fechaVencimiento) {
-//
-//        try {
-//            MimeMessage mensaje = mailSender.createMimeMessage();
-//            MimeMessageHelper helper = new MimeMessageHelper(mensaje, true, "UTF-8");
-//
-//            helper.setTo(correoDestinatario);
-//            helper.setSubject("Orden de Pre-Matrícula - Universidad Modular Abierta");
-//
-//            String fechaFormateada = fechaVencimiento.format(DateTimeFormatter.ofPattern("dd/MM/yyyy"));
-//
-//            String contenidoHtml = """
-//                <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #e0e0e0; border-radius: 8px; overflow: hidden;">
-//                    <div style="background-color: #0d47a1; color: white; padding: 20px; text-align: center;">
-//                        <h2 style="margin: 0;">Universidad Modular Abierta</h2>
-//                        <p style="margin: 5px 0 0 0; font-size: 14px;">Módulo de Admisiones y Matrícula en Línea</p>
-//                    </div>
-//                    <div style="padding: 24px; color: #333333; line-height: 1.6;">
-//                        <p>Estimado/a <strong>%s</strong>,</p>
-//                        <p>Tu solicitud de pre-matrícula ha sido registrada exitosamente. Para asegurar tus cupos en los grupos seleccionados, debes efectuar el pago correspondiente antes de la fecha límite.</p>
-//
-//                        <div style="background-color: #f5f5f5; border-left: 4px solid #0d47a1; padding: 16px; margin: 20px 0;">
-//                            <p style="margin: 0 0 8px 0;"><strong>Número de Pago Electrónico (NPE):</strong></p>
-//                            <p style="margin: 0; font-size: 20px; font-weight: bold; letter-spacing: 2px; color: #0d47a1;">%s</p>
-//                            <hr style="border: 0; border-top: 1px solid #ddd; margin: 12px 0;">
-//                            <p style="margin: 0 0 4px 0;"><strong>Monto Total a Cancelar:</strong> $%s</p>
-//                            <p style="margin: 0; color: #d32f2f;"><strong>Fecha Límite de Pago:</strong> %s (48 horas hábiles)</p>
-//                        </div>
-//
-//                        <p><strong>Instrucciones para Colecturía / Agencias Bancarias:</strong></p>
-//                        <ol style="padding-left: 20px;">
-//                            <li>Presenta este correo o tu documento de identidad en ventanilla de Colecturía.</li>
-//                            <li>Una vez acreditado el pago, el sistema activará tu matrícula y enviará tus credenciales institucionales de acceso a este correo.</li>
-//                        </ol>
-//
-//                        <p style="font-size: 12px; color: #777777; margin-top: 24px;">
-//                            <strong>Aviso Importante:</strong> Si el abono no se registra antes del %s, la pre-matrícula y los cupos reservados serán liberados de manera automática.
-//                        </p>
-//                    </div>
-//                    <div style="background-color: #eeeeee; padding: 12px; text-align: center; font-size: 11px; color: #888888;">
-//                        Este es un mensaje generado de forma automática. Por favor no responder a este remitente.
-//                    </div>
-//                </div>
-//            """.formatted(nombreAspirante, npe, monto.toString(), fechaFormateada, fechaFormateada);
-//
-//            helper.setText(contenidoHtml, true);
-//            mailSender.send(mensaje);
-//            log.info("Correo con NPE despachado con éxito a {}", correoDestinatario);
-//
-//        } catch (MessagingException e) {
-//            log.error("Fallo al construir o enviar el correo de boleta NPE a {}: {}", correoDestinatario, e.getMessage(), e);
-//            throw new RuntimeException("Error en el envío de la notificación de pre-matrícula.", e);
-//        }
-//    }
 
     // 3. Correo de Boleta de Pre-Matrícula con NPE
     public void enviarBoletaPreMatriculaNpe(

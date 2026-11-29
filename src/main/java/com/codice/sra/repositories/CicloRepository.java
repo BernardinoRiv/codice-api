@@ -1,7 +1,9 @@
 package com.codice.sra.repositories;
 
 import com.codice.sra.models.Ciclo;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -21,6 +23,10 @@ public interface CicloRepository extends JpaRepository<Ciclo, Long> {
     // Consulta con join fetch del estado para evitar LazyInitializationException
     @Query("SELECT c FROM Ciclo c JOIN FETCH c.estadoCiclo WHERE c.idCiclo = :idCiclo")
     Optional<Ciclo> findByIdConEstado(@Param("idCiclo") Long idCiclo);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT c FROM Ciclo c WHERE c.idCiclo = :idCiclo")
+    Optional<Ciclo> findByIdParaProgramarActivacion(@Param("idCiclo") Long idCiclo);
 
     @Query("SELECT c FROM Ciclo c " +
             "WHERE c.fechaInicio <= CURRENT_DATE " +
