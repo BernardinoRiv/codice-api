@@ -1,5 +1,6 @@
 package com.codice.sra.schedulers;
 
+import com.codice.sra.exceptions.GrupoException;
 import com.codice.sra.models.ProgramacionActivacionCiclo;
 import com.codice.sra.repositories.ProgramacionActivacionCicloRepository;
 import com.codice.sra.services.CicloService;
@@ -28,7 +29,38 @@ public class ActivacionCiclosScheduler {
     public void iniciar() {
         scheduler.setThreadNamePrefix("activacion-ciclos-");
         scheduler.initialize();
-        scheduler.scheduleWithFixedDelay(this::revisarRecordatorios, Duration.ofMinutes(1));
+        scheduler.scheduleWithFixedDelay(this::revisarProgramaciones, Duration.ofMinutes(1));
+    }
+
+    private void revisarProgramaciones() {
+        revisarActivaciones();
+        revisarRecordatorios();
+    }
+
+    private void revisarActivaciones() {
+        var pendientes = programacionRepository.buscarActivacionesPendientes(
+                ProgramacionActivacionCiclo.Estado.PENDIENTE, OffsetDateTime.now());
+
+        for (var pendiente : pendientes) {
+            Long idCiclo = pendiente.getIdCiclo();
+            OffsetDateTime fechaRegistro = pendiente.getFechaRegistro();
+
+            try {
+                cicloService.ejecutarActivacionProgramada(idCiclo, fechaRegistro);
+            } catch (RuntimeException ex) {
+                log.error("Falló la activación programada del ciclo ID {}", idCiclo, ex);
+                String motivo = ex instanceof GrupoException
+                        ? ex.getMessage()
+                        : "Ocurrió un error interno durante el relevo. Consulta el registro de la API.";
+
+                try {
+                    cicloService.registrarFalloActivacionProgramada(idCiclo, fechaRegistro, motivo);
+                } catch (RuntimeException errorRegistro) {
+                    log.error("No se pudo registrar el fallo de activación del ciclo ID {}",
+                            idCiclo, errorRegistro);
+                }
+            }
+        }
     }
 
     private void revisarRecordatorios() {

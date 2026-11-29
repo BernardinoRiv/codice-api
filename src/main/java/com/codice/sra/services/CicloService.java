@@ -39,6 +39,7 @@ public class CicloService {
     private final SecurityUtils securityUtils;
     private final EmailService emailService;
     private final AuditoriaService auditoriaService;
+    private final ArancelesCicloPdfService arancelesCicloPdfService;
 
     @Transactional(readOnly = true)
     public Ciclo obtenerCicloParaNuevoIngreso() {
@@ -351,7 +352,13 @@ public class CicloService {
     }
 
     @Transactional(rollbackFor = Exception.class)
-    public ActivacionCicloResponseDTO ejecutarRelevoYActivacion(GenerarCobrosMasivosRequestDTO request) {
+    public ActivacionCicloResponseDTO ejecutarRelevoYActivacion(
+            GenerarCobrosMasivosRequestDTO request) {
+        return ejecutarRelevo(request, false);
+    }
+
+    private ActivacionCicloResponseDTO ejecutarRelevo(
+            GenerarCobrosMasivosRequestDTO request, boolean automatico) {
         log.info("Iniciando relevo y activación formal para el ciclo ID [{}]", request.getIdCiclo());
 
         // 1. Fail-Fast: Validar aranceles obligatorios de Pregrado
@@ -381,7 +388,7 @@ public class CicloService {
                     cicloNuevo.getCodigoCiclo()));
         }
 
-        LocalDate hoy = LocalDate.now();
+        LocalDate hoy = LocalDate.now(ZONA_ACTIVACION);
         DateTimeFormatter formatoFecha = DateTimeFormatter.ofPattern("dd/MM/yyyy");
 
         // 2.1. Validar que el ciclo entrante ya haya alcanzado su fecha de inicio
@@ -444,15 +451,21 @@ public class CicloService {
                         .filter(programacion ->
                                 programacion.getEstado() == ProgramacionActivacionCiclo.Estado.PENDIENTE);
 
-        String destinatario = programacionPendiente
+        Optional<String> correoProgramador = programacionPendiente
                 .map(programacion -> programacion.getUsuarioProgramador().getCorreoInstitucional())
-                .filter(correo -> !correo.isBlank())
-                .orElseGet(() -> usuarioRepository.findById(securityUtils.obtenerIdUsuarioAutenticado())
+                .filter(correo -> !correo.isBlank());
+
+        String destinatario = automatico
+                ? correoProgramador.orElse(null)
+                : correoProgramador.orElseGet(() ->
+                usuarioRepository.findById(securityUtils.obtenerIdUsuarioAutenticado())
                         .map(Usuario::getCorreoInstitucional)
                         .orElse(null));
 
         programacionPendiente.ifPresent(programacion -> {
-            programacion.setEstado(ProgramacionActivacionCiclo.Estado.CANCELADA);
+            programacion.setEstado(automatico
+                    ? ProgramacionActivacionCiclo.Estado.EJECUTADA
+                    : ProgramacionActivacionCiclo.Estado.CANCELADA);
             programacion.setFechaResolucion(OffsetDateTime.now(ZONA_ACTIVACION));
         });
 
@@ -467,25 +480,37 @@ public class CicloService {
                 totalCobrosGenerados
         );
 
-        enviarResultadoManualDespuesDeConfirmar(destinatario, codigoCiclo, respuesta.mensaje());
+        enviarResultadoDespuesDeConfirmar(
+                cicloNuevo.getIdCiclo(), destinatario, codigoCiclo, true, respuesta.mensaje());
+
         return respuesta;
     }
 
 
-    private void enviarResultadoManualDespuesDeConfirmar(
-            String destinatario, String codigoCiclo, String detalle) {
+    private void enviarResultadoDespuesDeConfirmar(
+            Long idCiclo, String destinatario, String codigoCiclo, boolean activado, String detalle) {
         if (destinatario == null || destinatario.isBlank()) {
-            log.warn("No hay correo institucional para notificar la activación del ciclo {}.", codigoCiclo);
+            log.warn("No hay correo institucional para notificar el resultado del ciclo {}.", codigoCiclo);
             return;
         }
 
         OffsetDateTime fechaActivacion = OffsetDateTime.now(ZONA_ACTIVACION);
+
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override
             public void afterCommit() {
+                byte[] informeAranceles = null;
+                if (activado) {
+                    try {
+                        informeAranceles = arancelesCicloPdfService.generarInforme(idCiclo);
+                    } catch (RuntimeException ex) {
+                        log.warn("No se pudo generar el informe de aranceles del ciclo {}.", codigoCiclo, ex);
+                    }
+                }
+
                 try {
                     emailService.enviarResultadoActivacionCiclo(
-                            destinatario, codigoCiclo, fechaActivacion, true, detalle);
+                            destinatario, codigoCiclo, fechaActivacion, activado, detalle, informeAranceles);
                 } catch (RuntimeException ex) {
                     log.warn("No se pudo enviar el resultado de activación del ciclo {}.", codigoCiclo, ex);
                 }
@@ -559,6 +584,7 @@ public class CicloService {
 
         programacion.setUsuarioProgramador(usuarioProgramador);
         programacion.setFechaActivacion(activacion.toOffsetDateTime());
+        //programacion.setFechaRecordatorio(activacion.minusMinutes(3).toOffsetDateTime());
         programacion.setFechaRecordatorio(activacion.minusDays(5).toOffsetDateTime());
         programacion.setEstado(ProgramacionActivacionCiclo.Estado.PENDIENTE);
         programacion.setFechaRegistro(ahora.toOffsetDateTime());
@@ -591,6 +617,71 @@ public class CicloService {
                             !activacion.isAfter(ahora),
                             !activacion.toLocalDate().equals(primeraFechaValidaActivacion(ciclo)));
                 });
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public void ejecutarActivacionProgramada(Long idCiclo, OffsetDateTime fechaRegistro) {
+        Ciclo ciclo = cicloRepository.findByIdParaProgramarActivacion(idCiclo)
+                .orElseThrow(() -> GrupoException.noEncontrado("Ciclo no encontrado con ID: " + idCiclo));
+
+        OffsetDateTime ahora = OffsetDateTime.now(ZONA_ACTIVACION);
+        ProgramacionActivacionCiclo programacion =
+                buscarProgramacionVencida(idCiclo, fechaRegistro, ahora).orElse(null);
+
+        if (programacion == null) {
+            return;
+        }
+
+        LocalDate diaProgramado = programacion.getFechaActivacion()
+                .atZoneSameInstant(ZONA_ACTIVACION).toLocalDate();
+        if (!diaProgramado.equals(primeraFechaValidaActivacion(ciclo))) {
+            throw GrupoException.reglaNegocio(
+                    "La fecha guardada ya no coincide con el primer día válido de activación.");
+        }
+
+        if (ahora.toLocalDate().isAfter(ciclo.getFechaFin())) {
+            throw GrupoException.reglaNegocio("La vigencia del ciclo ya terminó.");
+        }
+
+        ArancelesAperturaDTO aranceles = obtenerArancelesApertura(idCiclo);
+        GenerarCobrosMasivosRequestDTO request = new GenerarCobrosMasivosRequestDTO();
+        request.setIdCiclo(idCiclo);
+        request.setIdMatriculaCarrera(aranceles.idMatriculaPregrado());
+        request.setIdCuotaCarrera(aranceles.idCuotaPregrado());
+        request.setIdMatriculaMaestria(aranceles.idMatriculaMaestria());
+        request.setIdCuotaMaestria(aranceles.idCuotaMaestria());
+
+        ejecutarRelevo(request, true);
+    }
+
+    @Transactional
+    public void registrarFalloActivacionProgramada(
+            Long idCiclo, OffsetDateTime fechaRegistro, String motivo) {
+        Ciclo ciclo = cicloRepository.findByIdParaProgramarActivacion(idCiclo)
+                .orElseThrow(() -> GrupoException.noEncontrado("Ciclo no encontrado con ID: " + idCiclo));
+
+        OffsetDateTime ahora = OffsetDateTime.now(ZONA_ACTIVACION);
+        buscarProgramacionVencida(idCiclo, fechaRegistro, ahora).ifPresent(programacion -> {
+            programacion.setEstado(ProgramacionActivacionCiclo.Estado.FALLIDA);
+            programacion.setFechaResolucion(ahora);
+            programacion.setUltimoError(motivo);
+
+            enviarResultadoDespuesDeConfirmar(
+                    idCiclo,
+                    programacion.getUsuarioProgramador().getCorreoInstitucional(),
+                    ciclo.getCodigoCiclo(),
+                    false,
+                    motivo);
+        });
+    }
+
+    private Optional<ProgramacionActivacionCiclo> buscarProgramacionVencida(
+            Long idCiclo, OffsetDateTime fechaRegistro, OffsetDateTime ahora) {
+        return programacionActivacionCicloRepository.findByCiclo_IdCiclo(idCiclo)
+                .filter(programacion ->
+                        programacion.getEstado() == ProgramacionActivacionCiclo.Estado.PENDIENTE)
+                .filter(programacion -> programacion.getFechaRegistro().isEqual(fechaRegistro))
+                .filter(programacion -> !programacion.getFechaActivacion().isAfter(ahora));
     }
 
     @Transactional

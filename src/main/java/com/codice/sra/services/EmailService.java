@@ -10,6 +10,7 @@ import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 import org.springframework.core.io.ByteArrayResource;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.web.util.HtmlUtils;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -378,33 +379,46 @@ public class EmailService {
 
     public void enviarRecordatorioActivacionCiclo(
             String destinatario, String codigoCiclo, OffsetDateTime fechaActivacion) {
+        String contenido = """
+                <p>La activación automática del ciclo <strong>%s</strong> sigue pendiente.</p>
+                <div class="highlight-box">
+                    <p><strong>Fecha y hora programadas:</strong> %s (El Salvador).</p>
+                </div>
+                <p>Puedes revisar o cancelar la programación en Gestión de ciclos.</p>
+                """.formatted(HtmlUtils.htmlEscape(codigoCiclo), formatearFechaCiclo(fechaActivacion));
+
         enviarCorreoAdministradorCiclos(
-                destinatario,
-                "Códice SRA - Próxima activación del ciclo " + codigoCiclo,
-                """
-                La activación automática del ciclo %s sigue pendiente.
-
-                Fecha y hora programadas: %s (El Salvador).
-
-                Puedes revisar o cancelar la programación en Gestión de ciclos.
-                """.formatted(codigoCiclo, formatearFechaCiclo(fechaActivacion)));
+                destinatario, "Códice SRA - Próxima activación del ciclo " + codigoCiclo,
+                "Próxima activación de ciclo", contenido, null, null);
     }
 
     public void enviarResultadoActivacionCiclo(
             String destinatario, String codigoCiclo, OffsetDateTime fechaIntento,
             boolean activado, String detalle) {
-        String resultado = activado ? "activado" : "no activado";
+        enviarResultadoActivacionCiclo(destinatario, codigoCiclo, fechaIntento, activado, detalle, null);
+    }
+
+    public void enviarResultadoActivacionCiclo(
+            String destinatario, String codigoCiclo, OffsetDateTime fechaIntento,
+            boolean activado, String detalle, byte[] informeAranceles) {
+        String titulo = activado ? "Ciclo activado" : "No se pudo activar el ciclo";
+        byte[] adjunto = activado ? informeAranceles : null;
+        String contenido = """
+                <div class="highlight-box">
+                    <p><strong>Ciclo:</strong> %s</p>
+                    <p><strong>Fecha y hora:</strong> %s (El Salvador).</p>
+                    <p>%s</p>
+                </div>
+                %s
+                """.formatted(
+                HtmlUtils.htmlEscape(codigoCiclo),
+                formatearFechaCiclo(fechaIntento),
+                HtmlUtils.htmlEscape(detalle),
+                adjunto == null ? "" : "<p>Se adjunta el informe de aranceles configurados para el ciclo.</p>");
 
         enviarCorreoAdministradorCiclos(
-                destinatario,
-                "Códice SRA - Ciclo " + codigoCiclo + " " + resultado,
-                """
-                Ciclo: %s
-                Resultado: %s
-                Fecha y hora del intento: %s (El Salvador)
-
-                %s
-                """.formatted(codigoCiclo, resultado, formatearFechaCiclo(fechaIntento), detalle));
+                destinatario, "Códice SRA - " + titulo + " " + codigoCiclo,
+                titulo, contenido, "Aranceles_" + codigoCiclo + ".pdf", adjunto);
     }
 
     private String formatearFechaCiclo(OffsetDateTime fecha) {
@@ -413,17 +427,42 @@ public class EmailService {
     }
 
     private void enviarCorreoAdministradorCiclos(
-            String destinatario, String asunto, String contenido) {
+            String destinatario, String asunto, String titulo, String contenido,
+            String nombreAdjunto, byte[] adjunto) {
         if (destinatario == null || destinatario.isBlank()) {
             throw new IllegalStateException(
                     "El administrador de la programación no tiene correo institucional.");
         }
 
-        SimpleMailMessage mensaje = new SimpleMailMessage();
-        mensaje.setTo(destinatario.trim());
-        mensaje.setSubject(asunto);
-        mensaje.setText(contenido);
-        mailSender.send(mensaje);
+        try {
+            MimeMessage mensaje = mailSender.createMimeMessage();
+            MimeMessageHelper helper = new MimeMessageHelper(mensaje, adjunto != null, "UTF-8");
+            helper.setTo(destinatario.trim());
+            helper.setSubject(asunto);
+            helper.setText("""
+                    <!DOCTYPE html><html><head><meta charset="UTF-8"><style>%s</style></head><body>
+                        <div class="email-container">
+                            <div class="email-header">
+                                <img src="https://www.uma.edu.sv/regionales/san-miguel/assets/logo25.png" alt="Escudo UMA">
+                            </div>
+                            <div class="email-body">
+                                <h2>%s</h2>
+                                %s
+                                <p>Atentamente,<br><strong>Sistema de Registro Académico - UMA</strong></p>
+                            </div>
+                            <div class="email-footer">Universidad Modular Abierta (UMA).</div>
+                        </div>
+                    </body></html>
+                    """.formatted(CSS_BASE, HtmlUtils.htmlEscape(titulo), contenido), true);
+
+            if (adjunto != null) {
+                helper.addAttachment(nombreAdjunto, new ByteArrayResource(adjunto), "application/pdf");
+            }
+
+            mailSender.send(mensaje);
+        } catch (MessagingException ex) {
+            throw new IllegalStateException("No se pudo preparar el correo de activación del ciclo.", ex);
+        }
     }
 
     // 8. Recordatorio a Docentes (Cierre de Actas)

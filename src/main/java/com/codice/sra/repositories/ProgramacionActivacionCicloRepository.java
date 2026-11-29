@@ -34,5 +34,20 @@ public interface ProgramacionActivacionCicloRepository
             @Param("estado") ProgramacionActivacionCiclo.Estado estado,
             @Param("ahora") OffsetDateTime ahora);
 
+    interface ActivacionPendiente {
+        Long getIdCiclo();
+        OffsetDateTime getFechaRegistro();
+    }
+
+    @Query("""
+            SELECT p.ciclo.idCiclo AS idCiclo, p.fechaRegistro AS fechaRegistro
+            FROM ProgramacionActivacionCiclo p
+            WHERE p.estado = :estado
+              AND p.fechaActivacion <= :ahora
+            ORDER BY p.fechaActivacion, p.idProgramacion
+            """)
+    List<ActivacionPendiente> buscarActivacionesPendientes(
+            @Param("estado") ProgramacionActivacionCiclo.Estado estado,
+            @Param("ahora") OffsetDateTime ahora);
 
 }
