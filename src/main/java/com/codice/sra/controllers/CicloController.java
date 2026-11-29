@@ -126,4 +126,36 @@ public class CicloController {
         }
     }
 
+    @GetMapping("/{idCiclo}/programacion-activacion")
+    @PreAuthorize("hasAnyRole('ADMINISTRADOR', 'EMPLEADO')")
+    public ResponseEntity<ProgramacionActivacionCicloResponseDTO> consultarProgramacionActivacion(
+            @PathVariable Long idCiclo) {
+        return ResponseEntity.ok(cicloService.consultarProgramacionActivacion(idCiclo));
+    }
+
+    @PutMapping("/{idCiclo}/programacion-activacion")
+    @PreAuthorize("hasRole('ADMINISTRADOR')")
+    public ResponseEntity<ProgramacionActivacionCicloResponseDTO> programarActivacion(
+            @PathVariable Long idCiclo,
+            @Valid @RequestBody ProgramarActivacionCicloRequestDTO request) {
+        return ResponseEntity.ok(cicloService.programarActivacion(idCiclo, request));
+    }
+
+    @GetMapping("/aviso-activacion")
+    @PreAuthorize("hasAnyRole('ADMINISTRADOR', 'REGISTRO_ACADEMICO', 'EMPLEADO')")
+    public ResponseEntity<AvisoActivacionCicloDTO> consultarAvisoActivacion() {
+        return cicloService.consultarAvisoActivacion()
+                .map(ResponseEntity::ok)
+                .orElseGet(() -> ResponseEntity.noContent().build());
+    }
+
+    @DeleteMapping("/{idCiclo}/programacion-activacion")
+    @PreAuthorize("hasRole('ADMINISTRADOR')")
+    public ResponseEntity<Void> cancelarProgramacionActivacion(@PathVariable Long idCiclo) {
+        cicloService.cancelarProgramacionActivacion(idCiclo);
+        return ResponseEntity.noContent().build();
+    }
+
+
+
 }

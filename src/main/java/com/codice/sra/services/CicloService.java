@@ -2,19 +2,19 @@ package com.codice.sra.services;
 
 import com.codice.sra.dtos.*;
 import com.codice.sra.exceptions.GrupoException;
-import com.codice.sra.models.Ciclo;
-import com.codice.sra.models.ConceptoCobro;
-import com.codice.sra.models.EstadoCiclo;
-import com.codice.sra.models.Grupo;
+import com.codice.sra.models.*;
 import com.codice.sra.repositories.*;
 import com.codice.sra.utils.CicloCodigoUtil;
+import com.codice.sra.utils.SecurityUtils;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.math.BigDecimal;
-import java.time.LocalDate;
+import java.time.*;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
@@ -32,6 +32,13 @@ public class CicloService {
     private final FinanzasService finanzasService;
     private final ConceptoCobroRepository conceptoCobroRepository;
     private final CicloMatriculaValidatorService cicloMatriculaValidatorService;
+
+    private static final ZoneId ZONA_ACTIVACION = ZoneId.of("America/El_Salvador");
+    private final ProgramacionActivacionCicloRepository programacionActivacionCicloRepository;
+    private final UsuarioRepository usuarioRepository;
+    private final SecurityUtils securityUtils;
+    private final EmailService emailService;
+    private final AuditoriaService auditoriaService;
 
     @Transactional(readOnly = true)
     public Ciclo obtenerCicloParaNuevoIngreso() {
@@ -354,9 +361,8 @@ public class CicloService {
         }
 
         // 2. Obtener y validar el ciclo entrante
-        Ciclo cicloNuevo = cicloRepository.findById(request.getIdCiclo())
+        Ciclo cicloNuevo = cicloRepository.findByIdParaProgramarActivacion(request.getIdCiclo())
                 .orElseThrow(() -> GrupoException.noEncontrado("Ciclo no encontrado con ID: " + request.getIdCiclo()));
-
         String estadoActual = cicloNuevo.getEstadoCiclo() != null
                 ? cicloNuevo.getEstadoCiclo().getEstadoCiclo().toUpperCase()
                 : "";
@@ -388,7 +394,7 @@ public class CicloService {
         }
 
         // 2.2. Validar que el ciclo actualmente activo ya haya finalizado según calendario
-        Optional<Ciclo> cicloPrevioActivoOpt = cicloRepository.findCicloActivo();
+        Optional<Ciclo> cicloPrevioActivoOpt = cicloRepository.findCiclosActivos().stream().findFirst();
         if (cicloPrevioActivoOpt.isPresent()) {
             Ciclo cicloViejo = cicloPrevioActivoOpt.get();
             if (!cicloViejo.getIdCiclo().equals(cicloNuevo.getIdCiclo())
@@ -433,21 +439,257 @@ public class CicloService {
         // 6. Promover el ciclo nuevo a ACTIVO
         cicloNuevo.setEstadoCiclo(estadoActivo);
         cicloRepository.save(cicloNuevo);
-        log.info("Ciclo entrante [{}] transicionado a ACTIVO exitosamente.", cicloNuevo.getCodigoCiclo());
+        Optional<ProgramacionActivacionCiclo> programacionPendiente =
+                programacionActivacionCicloRepository.findByCiclo_IdCiclo(cicloNuevo.getIdCiclo())
+                        .filter(programacion ->
+                                programacion.getEstado() == ProgramacionActivacionCiclo.Estado.PENDIENTE);
 
-        return new ActivacionCicloResponseDTO(
+        String destinatario = programacionPendiente
+                .map(programacion -> programacion.getUsuarioProgramador().getCorreoInstitucional())
+                .filter(correo -> !correo.isBlank())
+                .orElseGet(() -> usuarioRepository.findById(securityUtils.obtenerIdUsuarioAutenticado())
+                        .map(Usuario::getCorreoInstitucional)
+                        .orElse(null));
+
+        programacionPendiente.ifPresent(programacion -> {
+            programacion.setEstado(ProgramacionActivacionCiclo.Estado.CANCELADA);
+            programacion.setFechaResolucion(OffsetDateTime.now(ZONA_ACTIVACION));
+        });
+
+        String codigoCiclo = cicloNuevo.getCodigoCiclo();
+        log.info("Ciclo entrante [{}] transicionado a ACTIVO exitosamente.", codigoCiclo);
+
+        ActivacionCicloResponseDTO respuesta = new ActivacionCicloResponseDTO(
                 true,
                 String.format("Ciclo %s activado exitosamente. Se generaron %d cobros institucionales.",
-                        cicloNuevo.getCodigoCiclo(), totalCobrosGenerados),
+                        codigoCiclo, totalCobrosGenerados),
                 cicloNuevo.getIdCiclo(),
                 totalCobrosGenerados
         );
+
+        enviarResultadoManualDespuesDeConfirmar(destinatario, codigoCiclo, respuesta.mensaje());
+        return respuesta;
+    }
+
+
+    private void enviarResultadoManualDespuesDeConfirmar(
+            String destinatario, String codigoCiclo, String detalle) {
+        if (destinatario == null || destinatario.isBlank()) {
+            log.warn("No hay correo institucional para notificar la activación del ciclo {}.", codigoCiclo);
+            return;
+        }
+
+        OffsetDateTime fechaActivacion = OffsetDateTime.now(ZONA_ACTIVACION);
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                try {
+                    emailService.enviarResultadoActivacionCiclo(
+                            destinatario, codigoCiclo, fechaActivacion, true, detalle);
+                } catch (RuntimeException ex) {
+                    log.warn("No se pudo enviar el resultado de activación del ciclo {}.", codigoCiclo, ex);
+                }
+            }
+        });
     }
 
     @Transactional(readOnly = true)
     public List<Ciclo> obtenerTodosLosCiclos() {
         // Ordenamos descendente para que el ciclo actual (ej. 02-2026) salga de primero
         return cicloRepository.findAll(org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Direction.DESC, "idCiclo"));
+    }
+
+    //METODOS PARA LA ACTIVACION PROGRAMADA
+    @Transactional(readOnly = true)
+    public ProgramacionActivacionCicloResponseDTO consultarProgramacionActivacion(Long idCiclo) {
+        Ciclo ciclo = cicloRepository.findById(idCiclo)
+                .orElseThrow(() -> GrupoException.noEncontrado("Ciclo no encontrado con ID: " + idCiclo));
+
+        return construirRespuestaProgramacion(
+                primeraFechaValidaActivacion(ciclo),
+                ZonedDateTime.now(ZONA_ACTIVACION),
+                programacionActivacionCicloRepository.findByCiclo_IdCiclo(idCiclo).orElse(null));
+    }
+
+    @Transactional
+    public ProgramacionActivacionCicloResponseDTO programarActivacion(
+            Long idCiclo, ProgramarActivacionCicloRequestDTO request) {
+        Ciclo ciclo = cicloRepository.findByIdParaProgramarActivacion(idCiclo)
+                .orElseThrow(() -> GrupoException.noEncontrado("Ciclo no encontrado con ID: " + idCiclo));
+
+        if (!"PLANIFICADO".equalsIgnoreCase(ciclo.getEstadoCiclo().getEstadoCiclo().trim())) {
+            throw GrupoException.reglaNegocio("Solo se puede programar un ciclo en estado PLANIFICADO.");
+        }
+        if (!grupoRepository.existsByCiclo_IdCiclo(idCiclo)) {
+            throw GrupoException.reglaNegocio("El ciclo debe tener al menos una sección registrada.");
+        }
+        if (!obtenerArancelesApertura(idCiclo).arancelesPregradoCompletos()) {
+            throw GrupoException.reglaNegocio("El ciclo debe tener los aranceles de matrícula y cuota de pregrado.");
+        }
+
+        ZonedDateTime ahora = ZonedDateTime.now(ZONA_ACTIVACION);
+        ZonedDateTime activacion = request.fechaActivacion().atZone(ZONA_ACTIVACION);
+        LocalDate primeraFecha = primeraFechaValidaActivacion(ciclo);
+
+        if (!activacion.toLocalDate().equals(primeraFecha)) {
+            throw GrupoException.reglaNegocio(
+                    "La activación automática solo se puede programar para el "
+                            + primeraFecha.format(DateTimeFormatter.ofPattern("dd/MM/yyyy")) + ".");
+        }
+
+        if (!activacion.isAfter(ahora)) {
+            throw GrupoException.reglaNegocio(
+                    "Elige una hora futura del primer día válido. "
+                            + "Si ese día ya pasó, usa la activación manual.");
+        }
+
+        ProgramacionActivacionCiclo programacion = programacionActivacionCicloRepository
+                .findByCiclo_IdCiclo(idCiclo)
+                .orElseGet(ProgramacionActivacionCiclo::new);
+
+        programacion.setCiclo(ciclo);
+        Usuario usuarioProgramador = usuarioRepository.getReferenceById(
+                securityUtils.obtenerIdUsuarioAutenticado());
+        String destinatario = usuarioProgramador.getCorreoInstitucional();
+
+        if (destinatario == null || destinatario.isBlank()) {
+            throw GrupoException.reglaNegocio(
+                    "Tu usuario debe tener un correo institucional para programar la activación.");
+        }
+
+        programacion.setUsuarioProgramador(usuarioProgramador);
+        programacion.setFechaActivacion(activacion.toOffsetDateTime());
+        programacion.setFechaRecordatorio(activacion.minusDays(5).toOffsetDateTime());
+        programacion.setEstado(ProgramacionActivacionCiclo.Estado.PENDIENTE);
+        programacion.setFechaRegistro(ahora.toOffsetDateTime());
+        programacion.setFechaRecordatorioEnviado(null);
+        programacion.setFechaResolucion(null);
+        programacion.setUltimoError(null);
+
+        programacionActivacionCicloRepository.save(programacion);
+        return construirRespuestaProgramacion(primeraFecha, ahora, programacion);
+    }
+
+    @Transactional(readOnly = true)
+    public Optional<AvisoActivacionCicloDTO> consultarAvisoActivacion() {
+        ZonedDateTime ahora = ZonedDateTime.now(ZONA_ACTIVACION);
+
+        return programacionActivacionCicloRepository
+                .findFirstByEstadoAndCiclo_EstadoCiclo_EstadoCicloOrderByFechaActivacionAscIdProgramacionAsc(
+                        ProgramacionActivacionCiclo.Estado.PENDIENTE, "PLANIFICADO")
+                .map(programacion -> {
+                    Ciclo ciclo = programacion.getCiclo();
+                    ZonedDateTime activacion = programacion.getFechaActivacion()
+                            .atZoneSameInstant(ZONA_ACTIVACION);
+
+                    return new AvisoActivacionCicloDTO(
+                            ciclo.getIdCiclo(),
+                            ciclo.getCodigoCiclo(),
+                            programacion.getFechaActivacion(),
+                            Math.max(0, ChronoUnit.DAYS.between(
+                                    ahora.toLocalDate(), activacion.toLocalDate())),
+                            !activacion.isAfter(ahora),
+                            !activacion.toLocalDate().equals(primeraFechaValidaActivacion(ciclo)));
+                });
+    }
+
+    @Transactional
+    public void enviarRecordatorioActivacionPendiente(Long idCiclo) {
+        Ciclo ciclo = cicloRepository.findByIdParaProgramarActivacion(idCiclo)
+                .orElseThrow(() -> GrupoException.noEncontrado("Ciclo no encontrado con ID: " + idCiclo));
+
+        ProgramacionActivacionCiclo programacion = programacionActivacionCicloRepository
+                .findByCiclo_IdCiclo(idCiclo)
+                .orElse(null);
+        OffsetDateTime ahora = OffsetDateTime.now(ZONA_ACTIVACION);
+
+        if (programacion == null
+                || programacion.getEstado() != ProgramacionActivacionCiclo.Estado.PENDIENTE
+                || !"PLANIFICADO".equals(ciclo.getEstadoCiclo().getEstadoCiclo())
+                || programacion.getFechaRecordatorioEnviado() != null
+                || programacion.getFechaRecordatorio().isAfter(ahora)
+                || !programacion.getFechaActivacion().isAfter(ahora)) {
+            return;
+        }
+
+        LocalDate fechaProgramada = programacion.getFechaActivacion()
+                .atZoneSameInstant(ZONA_ACTIVACION).toLocalDate();
+        if (!fechaProgramada.equals(primeraFechaValidaActivacion(ciclo))) {
+            return;
+        }
+
+        emailService.enviarRecordatorioActivacionCiclo(
+                programacion.getUsuarioProgramador().getCorreoInstitucional(),
+                ciclo.getCodigoCiclo(),
+                programacion.getFechaActivacion());
+        programacion.setFechaRecordatorioEnviado(OffsetDateTime.now(ZONA_ACTIVACION));
+    }
+
+    @Transactional
+    public void cancelarProgramacionActivacion(Long idCiclo) {
+        cicloRepository.findByIdParaProgramarActivacion(idCiclo)
+                .orElseThrow(() -> GrupoException.noEncontrado("Ciclo no encontrado con ID: " + idCiclo));
+
+        ProgramacionActivacionCiclo programacion = programacionActivacionCicloRepository
+                .findByCiclo_IdCiclo(idCiclo)
+                .orElseThrow(() -> GrupoException.noEncontrado(
+                        "El ciclo no tiene una programación de activación."));
+
+        if (programacion.getEstado() == ProgramacionActivacionCiclo.Estado.CANCELADA) {
+            return;
+        }
+
+        if (programacion.getEstado() != ProgramacionActivacionCiclo.Estado.PENDIENTE) {
+            throw GrupoException.reglaNegocio(
+                    "Solo se puede cancelar una programación pendiente.");
+        }
+
+        programacion.setEstado(ProgramacionActivacionCiclo.Estado.CANCELADA);
+        programacion.setFechaResolucion(ZonedDateTime.now(ZONA_ACTIVACION).toOffsetDateTime());
+
+        auditoriaService.registrarEvento(
+                "CANCELACION_PROGRAMACION_ACTIVACION",
+                "programaciones_activacion_ciclo",
+                programacion.getIdProgramacion(),
+                String.format(
+                        "Se canceló la activación programada del ciclo %s para el %s (hora de El Salvador).",
+                        programacion.getCiclo().getCodigoCiclo(),
+                        programacion.getFechaActivacion().atZoneSameInstant(ZONA_ACTIVACION)
+                                .format(DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm"))));
+    }
+
+    private LocalDate primeraFechaValidaActivacion(Ciclo ciclo) {
+        return cicloRepository.findCiclosActivos().stream()
+                .filter(activo -> !activo.getIdCiclo().equals(ciclo.getIdCiclo()))
+                .map(Ciclo::getFechaFin)
+                .filter(fechaFin -> fechaFin.isAfter(ciclo.getFechaInicio()))
+                .max(LocalDate::compareTo)
+                .orElse(ciclo.getFechaInicio());
+    }
+
+    private ProgramacionActivacionCicloResponseDTO construirRespuestaProgramacion(
+            LocalDate primeraFecha, ZonedDateTime ahora, ProgramacionActivacionCiclo programacion) {
+        LocalDate hoy = ahora.toLocalDate();
+        LocalDateTime primerMinutoFuturo = ahora.toLocalDateTime()
+                .withSecond(0)
+                .withNano(0)
+                .plusMinutes(1);
+        LocalDateTime inicioDiaPermitido = primeraFecha.atStartOfDay();
+
+        LocalDateTime sugerencia = inicioDiaPermitido.isAfter(primerMinutoFuturo)
+                ? inicioDiaPermitido
+                : primerMinutoFuturo;
+
+        if (!sugerencia.toLocalDate().equals(primeraFecha)) {
+            sugerencia = null;
+        }
+
+        return new ProgramacionActivacionCicloResponseDTO(
+                primeraFecha,
+                sugerencia,
+                !hoy.isBefore(primeraFecha),
+                programacion == null ? null : programacion.getFechaActivacion(),
+                programacion == null ? null : programacion.getEstado().name());
     }
 
 }
