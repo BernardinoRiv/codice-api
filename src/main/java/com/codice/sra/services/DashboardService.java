@@ -2,15 +2,14 @@
 package com.codice.sra.services;
 
 import com.codice.sra.dtos.DashboardDTO.*;
-import com.codice.sra.models.MvDashboardGerencial;
 import com.codice.sra.repositories.DashboardRepository;
+import com.codice.sra.repositories.DashboardFinancieroRepository;
 import com.codice.sra.repositories.CicloRepository;
 
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
 import java.util.LinkedHashMap;
@@ -25,6 +24,7 @@ public class DashboardService {
 
     private final DashboardRepository metricasRepository;
     private final CicloRepository cicloRepository;
+    private final DashboardFinancieroRepository financieroRepository;
 
     @Transactional(readOnly = true)
     public DashboardGerencialDTO obtenerMetricas(
@@ -43,40 +43,26 @@ public class DashboardService {
                         ))
                         : codigoCiclo.trim();
 
-        // 2. Obtener métricas existentes de la vista materializada
-        MvDashboardGerencial metricas =
-                metricasRepository.findByCodigoCiclo(cicloAEvaluar)
-                        .orElseGet(() -> {
-                            MvDashboardGerencial empty =
-                                    new MvDashboardGerencial();
-
-                            empty.setCodigoCiclo(cicloAEvaluar);
-                            empty.setTotalMatricula(0L);
-                            empty.setTotalDocentes(0L);
-                            empty.setTotalSecciones(0L);
-                            empty.setCapacidadPromedio(0.0);
-                            empty.setTotalFacturado(BigDecimal.ZERO);
-                            empty.setTotalRecaudado(BigDecimal.ZERO);
-
-                            return empty;
-                        });
-
-        // 3. Normalizar granularidad
+        // 2. Normalizar granularidad
         String modoGranularidad =
                 (granularidad == null || granularidad.isBlank())
                         ? "semanal"
                         : granularidad.trim().toLowerCase();
 
-        // 4. Crear DTO conservando las métricas existentes
+        // 3. Cargar los resúmenes por ciclo y sede
+        DashboardRepository.ResumenSecciones resumenSecciones =
+                metricasRepository.getResumenSeccionesDashboard(cicloAEvaluar, idSede);
+
+        DashboardFinancieroRepository.ResumenCobros resumenCobros =
+                financieroRepository.obtenerResumen(cicloAEvaluar, idSede);
+
         DashboardGerencialDTO dto = new DashboardGerencialDTO(
-                metricas.getTotalMatricula(),
-                metricas.getTotalDocentes(),
-                metricas.getTotalSecciones(),
-                metricas.getCapacidadPromedio() != null
-                        ? metricas.getCapacidadPromedio()
-                        : 0.0,
-                metricas.getTotalFacturado(),
-                metricas.getTotalRecaudado()
+                0L,
+                0L,
+                resumenSecciones.getSeccionesAbiertas(),
+                resumenSecciones.getOcupacionGlobal(),
+                resumenCobros.getTotalFacturado(),
+                resumenCobros.getTotalRecaudado()
         );
 
         // =====================================================
@@ -172,6 +158,14 @@ public class DashboardService {
 
         dto.setDistribucionFacultades(facultades);
         dto.setDistribucionContratos(contratos);
+
+        long docentesActivos = metricasRepository
+                .getContratosDocentesDashboard(cicloAEvaluar, idSede)
+                .stream()
+                .mapToLong(DistribucionProjection::getCantidad)
+                .sum();
+
+        dto.setDocentesActivos(docentesActivos);
 
         // =====================================================
         // MÉTRICAS EXISTENTES: ASISTENCIA
