@@ -30,7 +30,7 @@ public class ComprobantePdfService {
             document.open();
             Font title = font(FontFactory.HELVETICA_BOLD, 16, UMA_RED);
             Font normal = font(FontFactory.HELVETICA, 11, DARK);
-            document.add(new Paragraph("COMPROBANTE OFICIAL DE ADJUDICACIÓN DE BECA 100%", title));
+            document.add(new Paragraph("COMPROBANTE DE BENEFICIO ACADÉMICO", title));
             document.add(new Paragraph("Universidad Modular Abierta", normal));
             document.add(new Paragraph("Estudiante: " + estudiante, normal));
             document.add(new Paragraph("Carnet: " + carnet, normal));
@@ -41,22 +41,73 @@ public class ComprobantePdfService {
             for (String label : new String[]{"Concepto", "Monto Base", "Descuento Beca"}) table.addCell(label);
             BigDecimal subtotal = BigDecimal.ZERO;
             BigDecimal descuento = BigDecimal.ZERO;
+            BigDecimal total = BigDecimal.ZERO;
             for (ComprobantePagoDTO.DetalleComprobanteDTO item : cargos) {
                 table.addCell(item.getConcepto());
                 table.addCell("$ " + formatoMonto(item.getMontoBase()));
                 table.addCell("$ " + formatoMonto(item.getMontoDescuento()));
                 subtotal = subtotal.add(item.getMontoBase());
                 descuento = descuento.add(item.getMontoDescuento());
+                total = total.add(item.getMontoTotal() == null
+                        ? item.getMontoBase().subtract(item.getMontoDescuento()).max(BigDecimal.ZERO)
+                        : item.getMontoTotal());
             }
             document.add(table);
             document.add(new Paragraph("Subtotal: $ " + formatoMonto(subtotal), normal));
-            document.add(new Paragraph("Descuento Beca 100%: $ " + formatoMonto(descuento), normal));
-            document.add(new Paragraph("Total a pagar: $ 0.00", title));
+            document.add(new Paragraph("Descuento / subsidio: $ " + formatoMonto(descuento), normal));
+            document.add(new Paragraph("Total neto a pagar: $ " + formatoMonto(total), title));
             document.close();
             return out.toByteArray();
         } catch (Exception e) {
             throw new IllegalStateException("No se pudo generar el comprobante de adjudicación de beca.", e);
         }
+    }
+
+    public byte[] generarConstanciaBeca(String aspirante, String carnet, String carrera, String sede, String ciclo,
+                                       String beneficio, BigDecimal matricula, BigDecimal descuentoMatricula,
+                                       BigDecimal matriculaNeta, BigDecimal cuotaBase,
+                                       BigDecimal descuentoCuota, BigDecimal cuotaNeta, BigDecimal totalCiclo,
+                                       BigDecimal pagoInicial) {
+        try (ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            Document document = new Document(PageSize.A4, 40, 40, 40, 40);
+            PdfWriter.getInstance(document, out);
+            document.open();
+            Font title = font(FontFactory.HELVETICA_BOLD, 16, UMA_RED);
+            Font normal = font(FontFactory.HELVETICA, 11, DARK);
+            Font bold = font(FontFactory.HELVETICA_BOLD, 11, DARK);
+            document.add(new Paragraph("CONSTANCIA DE PRE-MATRÍCULA Y BENEFICIO", title));
+            document.add(new Paragraph("Universidad Modular Abierta", normal));
+            document.add(new Paragraph("Aspirante: " + aspirante, normal));
+            document.add(new Paragraph("Carnet / código: " + carnet, normal));
+            document.add(new Paragraph("Carrera: " + carrera, normal));
+            document.add(new Paragraph("Sede: " + sede, normal));
+            document.add(new Paragraph("Ciclo académico: " + ciclo, normal));
+            document.add(new Paragraph("Beneficio otorgado: " + beneficio, normal));
+            document.add(Chunk.NEWLINE);
+            PdfPTable tabla = new PdfPTable(new float[]{3, 1.5f});
+            tabla.setWidthPercentage(100);
+            tabla.addCell("Concepto"); tabla.addCell("Monto");
+            addAmountRow(tabla, "Matrícula base", matricula);
+            addAmountRow(tabla, "Descuento de matrícula por beca", descuentoMatricula);
+            addAmountRow(tabla, "Matrícula neta", matriculaNeta);
+            addAmountRow(tabla, "Cuota mensual base", cuotaBase);
+            addAmountRow(tabla, "Descuento / subsidio por beca (por cuota)", descuentoCuota);
+            addAmountRow(tabla, "Cuota neta a pagar", cuotaNeta);
+            addAmountRow(tabla, "Total del ciclo", totalCiclo);
+            addAmountRow(tabla, "Pago inicial requerido (matrícula + primera cuota)", pagoInicial);
+            document.add(tabla);
+            document.close();
+            return out.toByteArray();
+        } catch (Exception e) {
+            throw new IllegalStateException("No se pudo generar la constancia de pre-matrícula becada.", e);
+        }
+    }
+
+    private void addAmountRow(PdfPTable tabla, String etiqueta, BigDecimal monto) {
+        tabla.addCell(etiqueta);
+        PdfPCell valor = new PdfPCell(new Phrase("$ " + formatoMonto(monto)));
+        valor.setHorizontalAlignment(Element.ALIGN_RIGHT);
+        tabla.addCell(valor);
     }
 
     @Value("${app.pdf.logo-path:uploads/pdf/uma-logo.jpeg}")

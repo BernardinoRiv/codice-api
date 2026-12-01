@@ -88,6 +88,8 @@ public class SecurityConfig {
                         ).permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/admin/usuarios/*/reset-password").hasAnyRole("ADMINISTRADOR", "EMPLEADO")
                         .requestMatchers("/api/v1/gestion-evaluaciones/**").hasAnyRole("ADMINISTRADOR", "REGISTRO_ACADEMICO")
+                        .requestMatchers("/api/v1/auditoria/**").hasRole("ADMINISTRADOR")
+                        .requestMatchers("/api/v1/docente/**").hasRole("DOCENTE")
                         .requestMatchers("/api/v1/docente/notas/solicitudes-modificacion").hasRole("DOCENTE")
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/refresh").authenticated()
                         .requestMatchers(

@@ -1,6 +1,7 @@
 package com.codice.sra.controllers;
 
 import com.codice.sra.dtos.NuevoIngresoRequestDTO;
+import com.codice.sra.dtos.ArancelesNuevoIngresoDTO;
 import com.codice.sra.services.NuevoIngresoService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -24,5 +25,12 @@ public class NuevoIngresoController {
     public ResponseEntity<?> registrarPreMatricula(@Valid @RequestBody NuevoIngresoRequestDTO request) {
         Map<String, Object> respuesta = nuevoIngresoService.procesarPreMatricula(request);
         return ResponseEntity.status(HttpStatus.CREATED).body(respuesta);
+    }
+
+    @GetMapping("/verificar-aranceles")
+    @PreAuthorize("hasAnyRole('ADMINISTRADOR', 'REGISTRO_ACADEMICO')")
+    public ResponseEntity<ArancelesNuevoIngresoDTO> verificarAranceles(
+            @RequestParam Long idCarreraSede, @RequestParam(required = false) Integer tipoBeca) {
+        return ResponseEntity.ok(nuevoIngresoService.verificarAranceles(idCarreraSede, tipoBeca));
     }
 }
