@@ -789,4 +789,17 @@ public class EmailService {
         }
     }
 
+    public void enviarResolucionSolicitudesCalificacion(String destinatario, String materia, String evaluacion,
+                                                         String decision, java.util.List<String> estudiantes,
+                                                         String observacion) {
+        SimpleMailMessage mensaje = new SimpleMailMessage();
+        mensaje.setTo(destinatario);
+        mensaje.setSubject("Resolución de solicitudes de modificación de calificaciones");
+        mensaje.setText("Se resolvieron solicitudes de modificación de calificaciones.\n\n"
+                + "Materia: " + materia + "\nEvaluación: " + evaluacion + "\nDecisión: " + decision
+                + "\n\nEstudiantes incluidos:\n- " + String.join("\n- ", estudiantes)
+                + "\n\nObservación administrativa:\n" + observacion);
+        mailSender.send(mensaje);
+    }
+
 }

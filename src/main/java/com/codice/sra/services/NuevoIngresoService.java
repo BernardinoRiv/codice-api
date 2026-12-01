@@ -1,6 +1,7 @@
 package com.codice.sra.services;
 
 import com.codice.sra.dtos.NuevoIngresoRequestDTO;
+import com.codice.sra.dtos.ArancelesNuevoIngresoDTO;
 import com.codice.sra.models.*;
 import com.codice.sra.exceptions.GrupoException;
 import com.codice.sra.repositories.*;
@@ -48,6 +49,7 @@ public class NuevoIngresoService {
     private final EstadoTrayectoriaRepository estadoTrayectoriaRepository;
 
     private final BeneficioRepository beneficioRepository;
+    private final BeneficioCobroRepository beneficioCobroRepository;
     private final EstudianteBeneficioRepository estudianteBeneficioRepository;
     private final EstadoBeneficioEstudianteRepository estadoBeneficioEstudianteRepository;
 
@@ -58,6 +60,156 @@ public class NuevoIngresoService {
     private final EstadoFacturaRepository estadoFacturaRepository;
     private final PagoCargoRepository pagoCargoRepository;
     private final CanalPagoRepository canalPagoRepository;
+    private final ComprobantePdfService comprobantePdfService;
+
+    @Transactional(readOnly = true)
+    public ArancelesNuevoIngresoDTO verificarAranceles(Long idCarreraSede, Integer tipoBeca) {
+        if (idCarreraSede == null) throw new IllegalArgumentException("Debe indicar idCarreraSede.");
+        CarreraSede carreraSede = carreraSedeRepository.findById(idCarreraSede)
+                .orElseThrow(() -> new IllegalArgumentException("La carrera/sede no existe."));
+        Ciclo ciclo = cicloMatriculaValidatorService.resolverCicloHabilParaMatricula().ciclo();
+        return calcularAranceles(carreraSede, tipoBeca == null ? 1 : tipoBeca, ciclo).dto();
+    }
+
+    private ResumenFinanciero calcularAranceles(CarreraSede carreraSede, int tipoBeca, Ciclo ciclo) {
+        String nivelNormalizado = normalizarTexto(carreraSede.getCarrera().getNivel().getNivel());
+        boolean posgrado = List.of("POSGRADO", "MAESTRIA", "DOCTORADO", "ESPECIALIZACION")
+                .stream().anyMatch(nivelNormalizado::contains);
+        boolean pregrado = !posgrado;
+        String nivel = posgrado ? "POSGRADO" : "PREGRADO";
+
+        List<ConceptoCobro> conceptos = conceptoCobroRepository.findByCiclo_IdCicloAndActivoTrue(ciclo.getIdCiclo());
+
+        ConceptoCobro matricula;
+        ConceptoCobro cuota;
+        ConceptoCobro cuotaFranja = null;
+        if (pregrado) {
+            matricula = conceptos.stream().filter(c -> c.getTipoCobro().getIdTipoCobro() == 1L).findFirst()
+                    .orElseThrow(() -> new IllegalStateException("Falta configurar Matrícula de Pregrado activa para el ciclo " + ciclo.getCodigoCiclo() + "."));
+            cuota = conceptos.stream().filter(c -> c.getTipoCobro().getIdTipoCobro() == 2L).findFirst()
+                    .orElseThrow(() -> new IllegalStateException("Falta configurar Cuota Mensual de Pregrado activa para el ciclo " + ciclo.getCodigoCiclo() + "."));
+            if (tipoBeca == 2) cuotaFranja = conceptos.stream().filter(c -> c.getTipoCobro().getIdTipoCobro() == 3L).findFirst()
+                    .orElseThrow(() -> new IllegalStateException("Falta configurar Cuota Mensual Franja Becaria activa para el ciclo " + ciclo.getCodigoCiclo() + "."));
+        } else {
+            String nombreCarrera = normalizarTexto(carreraSede.getCarrera().getNombreCarrera());
+            matricula = seleccionarArancelPosgrado(conceptos, nombreCarrera, true)
+                    .orElseThrow(() -> new IllegalStateException("Falta configurar Matrícula de Maestría/Posgrado activa para el ciclo " + ciclo.getCodigoCiclo() + "."));
+            cuota = seleccionarArancelPosgrado(conceptos, nombreCarrera, false)
+                    .orElseThrow(() -> new IllegalStateException("Falta configurar Cuota de Maestría/Posgrado activa para el ciclo " + ciclo.getCodigoCiclo() + "."));
+        }
+        if (matricula.getMontoBase() == null || cuota.getMontoBase() == null || matricula.getMontoBase().signum() < 0 || cuota.getMontoBase().signum() < 0)
+            throw new IllegalStateException("Los aranceles activos no pueden tener montos nulos o negativos.");
+
+        Beneficio beneficio = null;
+        java.util.Set<Long> tiposCubiertos = new java.util.HashSet<>();
+        if (tipoBeca > 1) {
+            beneficio = beneficioRepository.findById((long) tipoBeca)
+                    .orElseThrow(() -> new IllegalArgumentException("El beneficio " + tipoBeca + " no existe."));
+            if (beneficio.getEstadoBeneficio() == null || !Boolean.TRUE.equals(beneficio.getEstadoBeneficio().getActivo())
+                    || (beneficio.getFechaInicio() != null && LocalDate.now().isBefore(beneficio.getFechaInicio()))
+                    || (beneficio.getFechaFin() != null && LocalDate.now().isAfter(beneficio.getFechaFin())))
+                throw new IllegalArgumentException("El beneficio seleccionado no está activo o vigente.");
+            tiposCubiertos.addAll(beneficioCobroRepository.findByBeneficio_IdBeneficio(beneficio.getIdBeneficio()).stream()
+                    .map(bc -> bc.getTipoCobro().getIdTipoCobro()).toList());
+            if (tipoBeca != 2 && tiposCubiertos.isEmpty())
+                throw new IllegalStateException("El beneficio no tiene conceptos asociados en beneficios_cobro.");
+        }
+        if (tipoBeca == 2) {
+            tiposCubiertos.clear();
+            tiposCubiertos.add(cuota.getTipoCobro().getIdTipoCobro());
+        }
+
+        BigDecimal matriculaBase = money(matricula.getMontoBase());
+        BigDecimal cuotaBase = money(cuota.getMontoBase());
+        BigDecimal descuentoMatricula = BigDecimal.ZERO.setScale(2);
+        BigDecimal descuentoCuota = BigDecimal.ZERO.setScale(2);
+        if (tipoBeca == 2) {
+            BigDecimal franja = money(cuotaFranja.getMontoBase());
+            if (franja.signum() < 0 || franja.compareTo(cuotaBase) > 0)
+                throw new IllegalStateException("La cuota de franja becaria debe estar entre cero y la cuota mensual de pregrado.");
+            descuentoCuota = cuotaBase.subtract(franja).setScale(2, RoundingMode.HALF_UP);
+        } else if (beneficio != null) {
+            if (tiposCubiertos.contains(matricula.getTipoCobro().getIdTipoCobro())) descuentoMatricula = descuento(beneficio, matriculaBase);
+            if (tiposCubiertos.contains(cuota.getTipoCobro().getIdTipoCobro())) descuentoCuota = descuento(beneficio, cuotaBase);
+        }
+        BigDecimal cuotaNeta = cuotaBase.subtract(descuentoCuota).max(BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP);
+        BigDecimal total = matriculaBase.subtract(descuentoMatricula).max(BigDecimal.ZERO)
+                .add(cuotaNeta.multiply(BigDecimal.valueOf(6))).setScale(2, RoundingMode.HALF_UP);
+        BigDecimal inicial = matriculaBase.subtract(descuentoMatricula).max(BigDecimal.ZERO).add(cuotaNeta).setScale(2, RoundingMode.HALF_UP);
+        return new ResumenFinanciero(ciclo, carreraSede, nivel, tipoBeca, beneficio, matricula, cuota,
+                matriculaBase, descuentoMatricula, cuotaBase, descuentoCuota, cuotaNeta, total, inicial, tiposCubiertos);
+    }
+
+    private java.util.Optional<ConceptoCobro> seleccionarArancelPosgrado(List<ConceptoCobro> conceptos,
+                                                                         String nombreCarrera,
+                                                                         boolean esMatricula) {
+        java.util.Set<String> palabrasCarrera = java.util.Arrays.stream(nombreCarrera.split("[^A-Z0-9]+"))
+                .filter(p -> p.length() > 3)
+                .filter(p -> !java.util.Set.of("CARRERA", "MAESTRIA", "POSGRADO", "DOCTORADO", "ESPECIALIZACION").contains(p))
+                .collect(java.util.stream.Collectors.toSet());
+        return conceptos.stream().filter(c -> {
+                    String tipo = normalizarTexto(c.getTipoCobro().getTipoCobro());
+                    boolean nivelPosgrado = tipo.contains("MAESTRIA") || tipo.contains("POSGRADO");
+                    return nivelPosgrado && (esMatricula
+                            ? tipo.contains("MATRICULA")
+                            : tipo.contains("CUOTA"));
+                })
+                .sorted(java.util.Comparator.<ConceptoCobro>comparingInt(c -> {
+                    String tipo = normalizarTexto(c.getTipoCobro().getTipoCobro());
+                    return (int) palabrasCarrera.stream().filter(tipo::contains).count();
+                }).reversed().thenComparing(c -> c.getIdConceptoCobro()))
+                .findFirst();
+    }
+
+    private String normalizarTexto(String texto) {
+        if (texto == null) return "";
+        return java.text.Normalizer.normalize(texto.trim().toUpperCase(java.util.Locale.ROOT),
+                java.text.Normalizer.Form.NFD).replaceAll("\\p{M}+", "");
+    }
+
+    private BigDecimal descuento(Beneficio beneficio, BigDecimal base) {
+        BigDecimal valor = beneficio.getPorcentaje() != null
+                ? base.multiply(beneficio.getPorcentaje()).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP)
+                : beneficio.getMonto() == null ? BigDecimal.ZERO : beneficio.getMonto();
+        if (valor.signum() < 0) throw new IllegalStateException("El descuento del beneficio no puede ser negativo.");
+        return money(valor.min(base));
+    }
+
+    private BigDecimal money(BigDecimal amount) { return amount.setScale(2, RoundingMode.HALF_UP); }
+
+    private void validarCargos(List<CargoEstudiante> cargos) {
+        for (CargoEstudiante cargo : cargos) {
+            BigDecimal base = cargo.getMontoBase(), descuento = cargo.getMontoDescuento(), recargo = cargo.getMontoRecargo();
+            if (base == null || descuento == null || recargo == null || base.signum() < 0 || descuento.signum() < 0 || recargo.signum() < 0)
+                throw new IllegalStateException("Cargo inválido: montos nulos o negativos.");
+            BigDecimal esperado = base.subtract(descuento).add(recargo).max(BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP);
+            if (cargo.getMontoTotal() == null || esperado.compareTo(cargo.getMontoTotal()) != 0)
+                throw new IllegalStateException("El total del cargo no coincide con base - descuento + recargo.");
+        }
+    }
+
+    private record ResumenFinanciero(Ciclo ciclo, CarreraSede carreraSede, String nivel, int tipoBeca,
+                                     Beneficio beneficio, ConceptoCobro conceptoMatricula, ConceptoCobro conceptoCuota,
+                                     BigDecimal matriculaBase, BigDecimal descuentoMatricula,
+                                     BigDecimal cuotaBase, BigDecimal descuentoCuota, BigDecimal cuotaNeta,
+                                     BigDecimal totalCiclo, BigDecimal pagoInicial, java.util.Set<Long> tiposCubiertos) {
+        boolean cubreTipo(Long idTipoCobro) { return beneficio != null && tiposCubiertos.contains(idTipoCobro); }
+        ArancelesNuevoIngresoDTO dto() {
+            List<ArancelesNuevoIngresoDTO.Cargo> cargos = new ArrayList<>();
+            cargos.add(new ArancelesNuevoIngresoDTO.Cargo(conceptoMatricula.getTipoCobro().getIdTipoCobro(),
+                    conceptoMatricula.getTipoCobro().getTipoCobro(), 1, matriculaBase, descuentoMatricula,
+                    matriculaBase.subtract(descuentoMatricula).max(BigDecimal.ZERO)));
+            for (int n=1;n<=6;n++) cargos.add(new ArancelesNuevoIngresoDTO.Cargo(
+                    conceptoCuota.getTipoCobro().getIdTipoCobro(), conceptoCuota.getTipoCobro().getTipoCobro(), n,
+                    cuotaBase, descuentoCuota, cuotaNeta));
+            return new ArancelesNuevoIngresoDTO(ciclo.getIdCiclo(), ciclo.getCodigoCiclo(), carreraSede.getIdCarreraSede(),
+                    carreraSede.getCarrera().getNombreCarrera(), nivel, tipoBeca,
+                    beneficio == null ? null : beneficio.getIdBeneficio(), beneficio == null ? "Sin beneficio" : beneficio.getBeneficio(),
+                    beneficio == null ? null : beneficio.getPorcentaje(), beneficio == null ? null : beneficio.getMonto(),
+                    matriculaBase, descuentoMatricula, matriculaBase.subtract(descuentoMatricula).max(BigDecimal.ZERO), cuotaBase, descuentoCuota,
+                    cuotaNeta, 6, totalCiclo, pagoInicial, cargos);
+        }
+    }
 
     @Transactional
     public Map<String, Object> procesarPreMatricula(NuevoIngresoRequestDTO dto) {
@@ -82,6 +234,8 @@ public class NuevoIngresoService {
         }
 
         Ciclo cicloActivo = cicloMatriculaValidatorService.resolverCicloHabilParaMatricula().ciclo();
+        Integer tipoBecaId = dto.getTipoBeca() != null ? dto.getTipoBeca() : 1;
+        ResumenFinanciero resumenFinanciero = calcularAranceles(carreraSede, tipoBecaId, cicloActivo);
         List<Grupo> gruposValidados = validarGruposNuevoIngreso(dto, cicloActivo);
 
         String documento = ValidadorDocumentoUtil.normalizar(dto.getNumeroDocumento());
@@ -147,78 +301,18 @@ public class NuevoIngresoService {
         // =====================================================================
         // LÓGICA FINANCIERA
         // =====================================================================
-        List<ConceptoCobro> conceptosDelCiclo = conceptoCobroRepository.findByCiclo_IdCicloAndActivoTrue(cicloActivo.getIdCiclo());
-
-        Integer tipoBecaId = (dto.getTipoBeca() != null) ? dto.getTipoBeca() : 1;
-
-        Beneficio beneficioSeleccionado = null;
-        BigDecimal porcentajeDescuento = BigDecimal.ZERO;
-        BigDecimal montoFijoDescuento = BigDecimal.ZERO;
-        boolean esFeriaNovembrina = false;
-
-        boolean esFranjaBecaria = (tipoBecaId == 2);
-
-        if (tipoBecaId > 1) {
-            beneficioSeleccionado = beneficioRepository.findById(tipoBecaId.longValue())
-                    .orElseThrow(() -> new RuntimeException("Beneficio no encontrado."));
-
-            String nombreBeneficio = beneficioSeleccionado.getBeneficio().toLowerCase();
-            if (nombreBeneficio.contains("feria novembrina")) esFeriaNovembrina = true;
-
-            // VALIDACIÓN ESTRICTA DE FECHAS PARA PROMOCIONES
-            LocalDate hoy = LocalDate.now();
-            boolean beneficioVigente = true;
-
-            if (beneficioSeleccionado.getFechaInicio() != null && hoy.isBefore(beneficioSeleccionado.getFechaInicio())) {
-                beneficioVigente = false;
-            }
-            if (beneficioSeleccionado.getFechaFin() != null && hoy.isAfter(beneficioSeleccionado.getFechaFin())) {
-                beneficioVigente = false;
-            }
-
-            if (beneficioVigente) {
-                if (beneficioSeleccionado.getPorcentaje() != null) porcentajeDescuento = beneficioSeleccionado.getPorcentaje();
-                if (beneficioSeleccionado.getMonto() != null) montoFijoDescuento = beneficioSeleccionado.getMonto();
-            }
-
-            EstudianteBeneficio eb = new EstudianteBeneficio();
-            eb.setEstudiante(estudiante);
-            eb.setBeneficio(beneficioSeleccionado);
-            eb.setEstadoBeneficioEstudiante(estadoBeneficioEstudianteRepository.findById(1L).orElseThrow());
-            eb.setFechaSolicitud(LocalDateTime.now());
-            estudianteBeneficioRepository.save(eb);
+        Beneficio beneficioSeleccionado = resumenFinanciero.beneficio();
+        EstudianteBeneficio vinculoBeneficio = null;
+        if (beneficioSeleccionado != null) {
+            vinculoBeneficio = new EstudianteBeneficio();
+            vinculoBeneficio.setEstudiante(estudiante);
+            vinculoBeneficio.setBeneficio(beneficioSeleccionado);
+            vinculoBeneficio.setEstadoBeneficioEstudiante(estadoBeneficioEstudianteRepository.findById(1L).orElseThrow());
+            vinculoBeneficio.setFechaSolicitud(LocalDateTime.now());
+            vinculoBeneficio = estudianteBeneficioRepository.save(vinculoBeneficio);
         }
-
-        ConceptoCobro conceptoCuotaFinal = null;
-        for (ConceptoCobro c : conceptosDelCiclo) {
-            String nombreCobro = c.getTipoCobro().getTipoCobro().toLowerCase();
-            if (esFranjaBecaria) {
-                if (nombreCobro.contains("franja becaria") || nombreCobro.contains("cuota mensual franja")) {
-                    conceptoCuotaFinal = c;
-                    break;
-                }
-            } else {
-                if (nombreCobro.contains("cuota mensual") && !nombreCobro.contains("franja")) {
-                    conceptoCuotaFinal = c;
-                    break;
-                }
-            }
-        }
-
-        if (conceptoCuotaFinal == null) {
-            final boolean isFranja = esFranjaBecaria;
-            conceptoCuotaFinal = conceptosDelCiclo.stream()
-                    .filter(c -> isFranja
-                            ? c.getTipoCobro().getTipoCobro().toLowerCase().contains("franja")
-                            : (c.getTipoCobro().getTipoCobro().toLowerCase().contains("cuota") && !c.getTipoCobro().getTipoCobro().toLowerCase().contains("franja")))
-                    .findFirst()
-                    .orElseThrow(() -> new RuntimeException("No se encontró un concepto de cobro válido para las cuotas."));
-        }
-
-        ConceptoCobro conceptoMatriculaFinal = conceptosDelCiclo.stream()
-                .filter(c -> c.getTipoCobro().getIdTipoCobro() == 1L)
-                .findFirst()
-                .orElseThrow(() -> new RuntimeException("No se encontró el concepto de Matrícula en este ciclo."));
+        ConceptoCobro conceptoMatriculaFinal = resumenFinanciero.conceptoMatricula();
+        ConceptoCobro conceptoCuotaFinal = resumenFinanciero.conceptoCuota();
 
         int mesInicio = (cicloActivo.getNumeroCiclo() != null && cicloActivo.getNumeroCiclo() == 2) ? 7 : 1;
         int anioCiclo = cicloActivo.getAnio() != null ? cicloActivo.getAnio() : LocalDate.now().getYear();
@@ -229,12 +323,8 @@ public class NuevoIngresoService {
         List<CargoEstudiante> cargosGenerados = new ArrayList<>();
 
         // --- 1. GENERAR MATRÍCULA ---
-        BigDecimal montoMatriculaBase = conceptoMatriculaFinal.getMontoBase();
-        BigDecimal descuentoMatricula = BigDecimal.ZERO;
-
-        if (tipoBecaId == 3) {
-            descuentoMatricula = montoMatriculaBase;
-        }
+        BigDecimal montoMatriculaBase = resumenFinanciero.matriculaBase();
+        BigDecimal descuentoMatricula = resumenFinanciero.descuentoMatricula();
 
         CargoEstudiante cargoMatricula = new CargoEstudiante();
         cargoMatricula.setMatricula(matricula);
@@ -243,23 +333,18 @@ public class NuevoIngresoService {
         cargoMatricula.setMontoDescuento(descuentoMatricula);
         cargoMatricula.setMontoRecargo(BigDecimal.ZERO);
         cargoMatricula.setMontoTotal(montoMatriculaBase.subtract(descuentoMatricula).max(BigDecimal.ZERO));
+        cargoMatricula.setEstudianteBeneficio(resumenFinanciero.cubreTipo(conceptoMatriculaFinal.getTipoCobro().getIdTipoCobro()) ? vinculoBeneficio : null);
         cargoMatricula.setFechaGeneracion(LocalDateTime.now());
         cargoMatricula.setNumeroCuota(1);
         cargoMatricula.setFechaVencimiento(LocalDate.now().plusDays(3));
         cargoMatricula.setEstadoCargo(tipoBecaId == 3 ? estadoPagado : estadoPendiente);
-        cargosGenerados.add(cargoEstudianteRepository.save(cargoMatricula));
+        cargosGenerados.add(cargoMatricula);
 
         // --- 2. GENERAR CUOTAS ---
-        BigDecimal montoCuotaBase = conceptoCuotaFinal.getMontoBase(); // Automáticamente será $70 o $53 según la BD
+        BigDecimal montoCuotaBase = resumenFinanciero.cuotaBase();
 
         for (int numCuota = 1; numCuota <= 6; numCuota++) {
-            BigDecimal descuentoCuota = BigDecimal.ZERO;
-
-            if (tipoBecaId == 3) {
-                descuentoCuota = montoCuotaBase;
-            } else if (esFeriaNovembrina) {
-                descuentoCuota = (numCuota == 1) ? calcularDescuento(porcentajeDescuento, montoFijoDescuento, montoCuotaBase) : BigDecimal.ZERO;
-            }
+            BigDecimal descuentoCuota = resumenFinanciero.descuentoCuota();
 
             BigDecimal montoTotal = montoCuotaBase.subtract(descuentoCuota).max(BigDecimal.ZERO);
 
@@ -270,19 +355,29 @@ public class NuevoIngresoService {
             cargoCuota.setMontoDescuento(descuentoCuota);
             cargoCuota.setMontoRecargo(BigDecimal.ZERO);
             cargoCuota.setMontoTotal(montoTotal);
+            cargoCuota.setEstudianteBeneficio(resumenFinanciero.cubreTipo(conceptoCuotaFinal.getTipoCobro().getIdTipoCobro()) ? vinculoBeneficio : null);
             cargoCuota.setFechaGeneracion(LocalDateTime.now());
             cargoCuota.setNumeroCuota(numCuota);
             int mesActual = mesInicio + (numCuota - 1);
             cargoCuota.setFechaVencimiento(LocalDate.of(anioCiclo, mesActual, 15));
             cargoCuota.setEstadoCargo(tipoBecaId == 3 ? estadoPagado : estadoPendiente);
 
-            cargosGenerados.add(cargoEstudianteRepository.save(cargoCuota));
+            cargosGenerados.add(cargoCuota);
         }
+
+        validarCargos(cargosGenerados);
+        BigDecimal totalCargos = cargosGenerados.stream().map(CargoEstudiante::getMontoTotal)
+                .reduce(BigDecimal.ZERO, BigDecimal::add).setScale(2, RoundingMode.HALF_UP);
+        if (totalCargos.compareTo(resumenFinanciero.totalCiclo()) != 0)
+            throw new IllegalStateException("El total de cargos no coincide con el resumen financiero calculado.");
+        boolean becaCubreTodo = tipoBecaId > 1 && totalCargos.signum() == 0;
+        cargosGenerados.forEach(c -> c.setEstadoCargo(becaCubreTodo ? estadoPagado : estadoPendiente));
+        cargoEstudianteRepository.saveAll(cargosGenerados);
 
         // =====================================================================
         // SI ES BECA COMPLETA (100%), GENERAMOS LA FACTURA CON MERMANTE
         // =====================================================================
-        if (tipoBecaId == 3) {
+        if (becaCubreTodo) {
             EstadoEstudiante estadoActivo = estadoEstudianteRepository.findById(2L)
                     .orElseThrow(() -> new RuntimeException("Estado ACTIVO no configurado"));
             estudiante.setEstadoEstudiante(estadoActivo);
@@ -344,8 +439,20 @@ public class NuevoIngresoService {
 
         Map<String, Object> respuesta = new HashMap<>();
         respuesta.put("mensaje", "Pre-matrícula generada con éxito.");
+        respuesta.put("resumenAranceles", resumenFinanciero.dto());
+        if (beneficioSeleccionado != null) {
+            byte[] pdf = comprobantePdfService.generarConstanciaBeca(persona.getNombres() + " " + persona.getApellidos(),
+                    estudiante.getCarnet(), carreraSede.getCarrera().getNombreCarrera(),
+                    "Sede " + carreraSede.getSede().getIdSede(), cicloActivo.getCodigoCiclo(),
+                    beneficioSeleccionado.getBeneficio(), resumenFinanciero.matriculaBase(),
+                    resumenFinanciero.descuentoMatricula(), resumenFinanciero.matriculaBase().subtract(resumenFinanciero.descuentoMatricula()).max(BigDecimal.ZERO),
+                    resumenFinanciero.cuotaBase(), resumenFinanciero.descuentoCuota(),
+                    resumenFinanciero.cuotaNeta(), totalCargos, resumenFinanciero.pagoInicial());
+            respuesta.put("comprobantePdf", java.util.Base64.getEncoder().encodeToString(pdf));
+            respuesta.put("comprobantePdfFormato", "base64");
+        }
 
-        if (tipoBecaId == 3) {
+        if (becaCubreTodo) {
             respuesta.put("instrucciones", "Beca Institucional aplicada. El estudiante ha sido activado automáticamente y su factura con el mermante ha sido emitida.");
         } else {
             respuesta.put("instrucciones", "Presente su documento en Colectaduría para procesar el pago.");

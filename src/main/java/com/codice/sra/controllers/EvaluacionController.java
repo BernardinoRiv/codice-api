@@ -9,6 +9,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.Map;
+import java.util.List;
 
 @RestController
 @RequestMapping("/api/v1/evaluaciones")
@@ -30,4 +31,25 @@ public class EvaluacionController {
             return ResponseEntity.badRequest().body(Map.of("exito", false, "mensaje", mensaje));
         }
     }
+
+    @GetMapping({"/solicitudes", "/solicitudes/modificacion"})
+    @PreAuthorize("hasAnyRole('ADMINISTRADOR','REGISTRO_ACADEMICO')")
+    public ResponseEntity<List<EvaluacionService.SolicitudGrupoDTO>> listarSolicitudes(
+            @RequestParam(defaultValue = "TODAS") String estado) {
+        return ResponseEntity.ok(evaluacionService.listarSolicitudes(estado));
+    }
+
+    @PostMapping("/solicitudes/resolver")
+    @PreAuthorize("hasAnyRole('ADMINISTRADOR','REGISTRO_ACADEMICO')")
+    public ResponseEntity<?> resolverSolicitudes(@RequestBody ResolverSolicitudesRequest request) {
+        if (request == null || request.idsSolicitudes() == null || request.idsSolicitudes().isEmpty()
+                || request.observacion() == null || request.observacion().trim().length() < 5) {
+            return ResponseEntity.badRequest().body(Map.of("exito", false,
+                    "mensaje", "idsSolicitudes debe contener elementos y observacion debe tener al menos 5 caracteres."));
+        }
+        evaluacionService.resolverSolicitudes(request.idsSolicitudes(), request.aprobada(), request.observacion());
+        return ResponseEntity.ok(Map.of("exito", true, "mensaje", "Solicitudes resueltas."));
+    }
+
+    public record ResolverSolicitudesRequest(List<Long> idsSolicitudes, boolean aprobada, String observacion) {}
 }

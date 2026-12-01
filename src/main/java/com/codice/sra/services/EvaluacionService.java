@@ -3,6 +3,9 @@ package com.codice.sra.services;
 import com.codice.sra.models.Calificacion;
 import com.codice.sra.models.EstadoCalificacion;
 import com.codice.sra.models.Evaluacion;
+import com.codice.sra.models.SolicitudCalificacion;
+import com.codice.sra.models.EstadoSolicitud;
+import com.codice.sra.models.Usuario;
 import com.codice.sra.repositories.CalificacionRepository;
 import com.codice.sra.repositories.EstadoCalificacionRepository;
 import com.codice.sra.repositories.EvaluacionRepository;
@@ -11,12 +14,24 @@ import com.codice.sra.utils.SecurityUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.stream.Collectors;
 
 import java.time.LocalDateTime;
 import java.util.List;
 
 @Service
 public class EvaluacionService {
+
+    @PersistenceContext
+    private EntityManager entityManager;
 
     @Autowired
     private EvaluacionRepository evaluacionRepository;
@@ -92,6 +107,96 @@ public class EvaluacionService {
 
         calificacionRepository.saveAll(elegibles);
     }
+
+    @Transactional(readOnly = true)
+    public List<SolicitudGrupoDTO> listarSolicitudes(String estadoFiltro) {
+        String filtro = estadoFiltro == null ? "TODAS" : estadoFiltro.trim().toUpperCase(Locale.ROOT);
+        if (!List.of("TODAS", "PENDIENTE", "APROBADA", "RECHAZADA").contains(filtro))
+            throw new IllegalArgumentException("Filtro de estado no válido.");
+        Map<Long, List<SolicitudCalificacion>> porEvaluacion = solicitudCalificacionRepository.findAll().stream()
+                .filter(s -> "TODAS".equals(filtro) || filtro.equalsIgnoreCase(s.getEstadoSolicitud().getEstadoSolicitud()))
+                .collect(Collectors.groupingBy(s -> s.getCalificacion().getEvaluacion().getIdEvaluacion(), LinkedHashMap::new, Collectors.toList()));
+        List<SolicitudGrupoDTO> resultado = new ArrayList<>();
+        porEvaluacion.values().forEach(solicitudes -> {
+            if (solicitudes.isEmpty()) return;
+            SolicitudCalificacion primera = solicitudes.get(0);
+            Evaluacion ev = primera.getCalificacion().getEvaluacion();
+            var docente = ev.getGrupo().getDocente();
+            var materia = ev.getGrupo().getMateria();
+            var ciclo = ev.getGrupo().getCiclo();
+            List<DetalleSolicitudDTO> detalles = solicitudes.stream().map(s -> {
+                var estudiante = s.getCalificacion().getInscripcion().getMatricula().getEstudiante();
+                return new DetalleSolicitudDTO(s.getIdSolicitud(), s.getCalificacion().getInscripcion().getIdInscripcion(),
+                        estudiante.getCarnet(), estudiante.getPersona().getNombres() + " " + estudiante.getPersona().getApellidos(),
+                        s.getCalificacion().getNota(), s.getEstadoSolicitud().getEstadoSolicitud().toUpperCase(Locale.ROOT),
+                        s.getRespuesta(), s.getFechaRespuesta());
+            }).toList();
+            resultado.add(new SolicitudGrupoDTO(ev.getIdEvaluacion(),
+                    docente.getPersona().getNombres() + " " + docente.getPersona().getApellidos(),
+                    docente.getUsuario() == null ? null : docente.getUsuario().getCorreoInstitucional(),
+                    materia.getCodigoMateria(), materia.getNombreMateria(), ev.getGrupo().getCodigoGrupo(),
+                    ciclo.getIdCiclo(), ciclo.getCodigoCiclo(), ev.getTipoEvaluacion().getTipoEvaluacion(),
+                    ev.getNumeroEvaluacion(), ev.getFechaFin(), primera.getFechaSolicitud(), primera.getMotivo(), detalles));
+        });
+        return resultado;
+    }
+
+    @Transactional
+    public void resolverSolicitudes(List<Long> idsSolicitudes, boolean aprobada, String observacion) {
+        if (idsSolicitudes == null || idsSolicitudes.isEmpty() || observacion == null || observacion.trim().length() < 5)
+            throw new IllegalArgumentException("Debe seleccionar solicitudes y escribir una observación de al menos 5 caracteres.");
+        if (idsSolicitudes.stream().anyMatch(Objects::isNull))
+            throw new IllegalArgumentException("Los identificadores de solicitud no pueden ser nulos.");
+        List<Long> ids = idsSolicitudes.stream().distinct().toList();
+        List<SolicitudCalificacion> seleccionadas = solicitudCalificacionRepository.findAllById(ids);
+        if (seleccionadas.size() != ids.size())
+            throw new IllegalArgumentException("Una o más solicitudes no existen.");
+        if (seleccionadas.stream().anyMatch(s -> !"PENDIENTE".equalsIgnoreCase(s.getEstadoSolicitud().getEstadoSolicitud())))
+            throw new IllegalStateException("Solo se pueden resolver solicitudes pendientes.");
+
+        String nombreEstado = aprobada ? "APROBADA" : "RECHAZADA";
+        EstadoSolicitud estado = entityManager.createQuery(
+                "select e from EstadoSolicitud e where upper(e.estadoSolicitud) = :nombre", EstadoSolicitud.class)
+                .setParameter("nombre", nombreEstado).getSingleResult();
+        Long idUsuario = securityUtils.obtenerIdUsuarioAutenticado();
+        Usuario autorizador = entityManager.getReference(Usuario.class, idUsuario);
+        LocalDateTime ahora = LocalDateTime.now();
+        String respuesta = observacion.trim();
+        seleccionadas.forEach(s -> {
+            s.setEstadoSolicitud(estado);
+            s.setRespuesta(respuesta);
+            s.setFechaRespuesta(ahora);
+            s.setUsuarioAutorizador(autorizador);
+        });
+        solicitudCalificacionRepository.saveAll(seleccionadas);
+
+        Map<Long, List<SolicitudCalificacion>> porEvaluacion = seleccionadas.stream()
+                .collect(Collectors.groupingBy(s -> s.getCalificacion().getEvaluacion().getIdEvaluacion(), LinkedHashMap::new, Collectors.toList()));
+        String decision = aprobada ? "Aprobada por 48 horas" : "Rechazada";
+        porEvaluacion.values().forEach(grupo -> {
+            SolicitudCalificacion primera = grupo.get(0);
+            Evaluacion ev = primera.getCalificacion().getEvaluacion();
+            String carnets = grupo.stream().map(s -> s.getCalificacion().getInscripcion().getMatricula().getEstudiante().getCarnet()).collect(Collectors.joining(", "));
+            auditoriaService.registrarEvento("SOLICITUDES_CALIFICACION_" + nombreEstado, "solicitudes_calificacion",
+                    primera.getIdSolicitud(), "Carnets afectados: " + carnets + "; decisión: " + decision + "; observación: " + respuesta);
+            String correo = ev.getGrupo().getDocente().getUsuario() == null ? null : ev.getGrupo().getDocente().getUsuario().getCorreoInstitucional();
+            if (correo != null && !correo.isBlank()) {
+                List<String> estudiantes = grupo.stream().map(s -> {
+                    var e = s.getCalificacion().getInscripcion().getMatricula().getEstudiante();
+                    return e.getCarnet() + " — " + e.getPersona().getNombres() + " " + e.getPersona().getApellidos();
+                }).toList();
+                emailService.enviarResolucionSolicitudesCalificacion(correo, ev.getGrupo().getMateria().getNombreMateria(),
+                        ev.getTipoEvaluacion().getTipoEvaluacion() + " " + ev.getNumeroEvaluacion(), decision, estudiantes, respuesta);
+            }
+        });
+    }
+
+    public record DetalleSolicitudDTO(Long idSolicitud, Long idInscripcion, String carnet, String nombreCompleto,
+                                       BigDecimal notaActual, String estado, String respuestaAdmin, LocalDateTime fechaRespuesta) {}
+    public record SolicitudGrupoDTO(Long idEvaluacion, String nombreDocente, String correoDocente, String codigoMateria,
+                                    String nombreMateria, String codigoGrupo, Long idCiclo, String codigoCiclo,
+                                    String tipoEvaluacion, Integer numeroEvaluacion, LocalDateTime fechaCierreOriginal,
+                                    LocalDateTime fechaSolicitud, String motivoDocente, List<DetalleSolicitudDTO> estudiantes) {}
 
     private boolean solicitudAprobadaVigente(Calificacion calificacion, LocalDateTime ahora) {
         return solicitudCalificacionRepository
