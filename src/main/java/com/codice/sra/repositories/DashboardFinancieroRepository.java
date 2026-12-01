@@ -11,7 +11,7 @@ import org.springframework.stereotype.Repository;
 public interface DashboardFinancieroRepository
         extends JpaRepository<MvDashboardGerencial, Long> {
 
-    @Query(value = """
+    String SQL_RESUMEN = """
         WITH ciclo AS (
             SELECT
                 id_ciclo,
@@ -135,8 +135,26 @@ public interface DashboardFinancieroRepository
                 COALESCE(SUM(vencido), 0) AS vencido
 
             FROM saldos
-        ),
+        )
+        """;
 
+    interface ResumenCobros {
+        java.math.BigDecimal getTotalFacturado();
+        java.math.BigDecimal getTotalRecaudado();
+    }
+
+    @Query(value = SQL_RESUMEN + """
+        SELECT esperado AS "totalFacturado",
+               real AS "totalRecaudado"
+        FROM resumen
+        """, nativeQuery = true)
+    ResumenCobros obtenerResumen(
+            @Param("codigoCiclo") String codigoCiclo,
+            @Param("idSede") Long idSede
+    );
+
+    @Query(value = SQL_RESUMEN + """
+        ,
         -- 6. SEMANAS DEL CICLO ACADEMICO
         semanas AS (
             SELECT

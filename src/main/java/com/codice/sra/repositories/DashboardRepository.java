@@ -443,6 +443,37 @@ public interface DashboardRepository extends JpaRepository<MvDashboardGerencial,
     List<SeccionDetalleProjection> getDetalleSeccionesDashboard(
             @Param("codigoCiclo") String codigoCiclo, @Param("idSede") Long idSede);
 
+    interface ResumenSecciones {
+        Long getSeccionesAbiertas();
+        Double getOcupacionGlobal();
+    }
+
+    @Query(value = """
+        SELECT COUNT(*) AS "seccionesAbiertas",
+               CASE
+                   WHEN SUM(g.cupo_maximo) > 0
+                   THEN ROUND(SUM(o.inscritos) * 100 / SUM(g.cupo_maximo), 1)
+                   ELSE 0
+               END AS "ocupacionGlobal"
+        FROM grupos g
+        JOIN ciclos ci ON ci.id_ciclo = g.id_ciclo
+        JOIN materias mat ON mat.id_materia = g.id_materia
+        JOIN estados_grupo eg ON eg.id_estado_grupo = g.id_estado_grupo
+        CROSS JOIN LATERAL (
+            SELECT COUNT(DISTINCT i.id_inscripcion) AS inscritos
+            FROM inscripciones i
+            JOIN matriculas m ON m.id_matricula = i.id_matricula
+            WHERE i.id_grupo = g.id_grupo
+              AND i.id_estado_inscripcion = 1
+              AND m.id_estado_matricula = 2
+        ) o
+        WHERE ci.codigo_ciclo = :codigoCiclo
+          AND (:idSede IS NULL OR g.id_sede = :idSede)
+          AND UPPER(eg.estado_grupo) = 'ABIERTO'
+        """, nativeQuery = true)
+    ResumenSecciones getResumenSeccionesDashboard(
+            @Param("codigoCiclo") String codigoCiclo, @Param("idSede") Long idSede);
+
     @Query(value = """
         SELECT ci.codigo_ciclo AS "codigoCiclo", COUNT(g.id_grupo) AS "cantidad"
         FROM ciclos ci
