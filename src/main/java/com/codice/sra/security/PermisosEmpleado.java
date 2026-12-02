@@ -35,6 +35,19 @@ public class PermisosEmpleado {
                 .orElse(false);
     }
 
+    @Transactional(readOnly = true)
+    public AlcanceRecaudacion alcanceRecaudacion(Authentication authentication) {
+        return empleadoAutenticado(authentication)
+                .filter(e -> e.getArea() != null && e.getCargo() != null
+                        && "FINANZAS".equals(normalizar(e.getArea().getArea()))
+                        && "ASISTENTE FINANCIERO".equals(normalizar(e.getCargo().getCargo())))
+                .map(Empleado::getSede)
+                .map(sede -> new AlcanceRecaudacion(sede.getIdSede(), sede.getNombreSede()))
+                .orElseThrow(() -> new AccessDeniedException("El reporte requiere un asistente financiero con sede asignada."));
+    }
+
+    public record AlcanceRecaudacion(Long idSede, String nombreSede) {}
+
     public boolean puedeRegistrarEnSede(Authentication authentication, Long idSede, String vista) {
         return idSede != null && empleadoAutenticado(authentication)
                 .filter(empleado -> empleado.getSede() != null)
