@@ -3,6 +3,7 @@ package com.codice.sra.services;
 import com.codice.sra.models.Calificacion;
 import com.codice.sra.models.EstadoCalificacion;
 import com.codice.sra.models.Evaluacion;
+import com.codice.sra.models.Docente;
 import com.codice.sra.models.SolicitudCalificacion;
 import com.codice.sra.models.EstadoSolicitud;
 import com.codice.sra.models.Usuario;
@@ -179,14 +180,19 @@ public class EvaluacionService {
             String carnets = grupo.stream().map(s -> s.getCalificacion().getInscripcion().getMatricula().getEstudiante().getCarnet()).collect(Collectors.joining(", "));
             auditoriaService.registrarEvento("SOLICITUDES_CALIFICACION_" + nombreEstado, "solicitudes_calificacion",
                     primera.getIdSolicitud(), "Carnets afectados: " + carnets + "; decisión: " + decision + "; observación: " + respuesta);
-            String correo = ev.getGrupo().getDocente().getUsuario() == null ? null : ev.getGrupo().getDocente().getUsuario().getCorreoInstitucional();
+            Docente docente = ev.getGrupo().getDocente();
+            String correo = docente.getUsuario() == null ? null : docente.getUsuario().getCorreoInstitucional();
             if (correo != null && !correo.isBlank()) {
-                List<String> estudiantes = grupo.stream().map(s -> {
+                List<EmailService.EstudianteResolucion> estudiantes = grupo.stream().map(s -> {
                     var e = s.getCalificacion().getInscripcion().getMatricula().getEstudiante();
-                    return e.getCarnet() + " — " + e.getPersona().getNombres() + " " + e.getPersona().getApellidos();
+                    return new EmailService.EstudianteResolucion(e.getCarnet(), e.getPersona().getNombres() + " " + e.getPersona().getApellidos());
                 }).toList();
-                emailService.enviarResolucionSolicitudesCalificacion(correo, ev.getGrupo().getMateria().getNombreMateria(),
-                        ev.getTipoEvaluacion().getTipoEvaluacion() + " " + ev.getNumeroEvaluacion(), decision, estudiantes, respuesta);
+                emailService.enviarResolucionSolicitudesCalificacion(correo,
+                        docente.getPersona().getNombres() + " " + docente.getPersona().getApellidos(),
+                        ev.getGrupo().getMateria().getNombreMateria(), ev.getGrupo().getCodigoGrupo(),
+                        ev.getGrupo().getCiclo().getCodigoCiclo(),
+                        ev.getTipoEvaluacion().getTipoEvaluacion() + " " + ev.getNumeroEvaluacion(),
+                        aprobada, respuesta, estudiantes);
             }
         });
     }

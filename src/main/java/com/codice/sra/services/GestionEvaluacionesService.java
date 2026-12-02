@@ -161,8 +161,8 @@ public class GestionEvaluacionesService {
                 grupo.getIdGrupo(), tipo.getIdTipoEvaluacion(), request.getNumeroEvaluacion())
                 .orElseThrow(() -> new IllegalArgumentException("Evaluación no encontrada."));
         LocalDateTime ahora = LocalDateTime.now();
-        if (!ahora.isAfter(evaluacion.getFechaFin()) || ahora.isAfter(evaluacion.getFechaFin().plusDays(7)))
-            throw new IllegalArgumentException("La evaluación debe estar cerrada y dentro de los 7 días posteriores al cierre.");
+        if (evaluacion.getFechaFin() == null || !ahora.isAfter(evaluacion.getFechaFin()))
+            throw new IllegalArgumentException("La evaluación aún está abierta; puedes registrar o editar notas directamente.");
 
         List<Inscripcion> grupoInscripciones = inscripcionRepository.findByGrupoIdGrupo(grupo.getIdGrupo()).stream()
                 .filter(this::inscripcionActiva).toList();
@@ -175,6 +175,21 @@ public class GestionEvaluacionesService {
             if (seleccionadas.size() != ids.size()) throw new IllegalArgumentException("Una o más inscripciones no pertenecen al grupo activo.");
         }
         if (seleccionadas.isEmpty()) throw new IllegalArgumentException("No hay estudiantes activos seleccionados.");
+
+        for (Inscripcion inscripcion : seleccionadas) {
+            Calificacion existente = calificacionRepository.findByInscripcionIdInscripcionAndEvaluacionIdEvaluacion(
+                    inscripcion.getIdInscripcion(), evaluacion.getIdEvaluacion()).orElse(null);
+            if (existente != null && solicitudRepository.existsByCalificacion_IdCalificacionAndEstadoSolicitud_EstadoSolicitudIgnoreCase(
+                    existente.getIdCalificacion(), "PENDIENTE"))
+                throw new IllegalArgumentException("Ya existe una solicitud pendiente de revisión para este estudiante en esta evaluación.");
+        }
+        boolean autorizacionActiva = calificacionRepository.findByEvaluacionIdEvaluacion(evaluacion.getIdEvaluacion()).stream()
+                .flatMap(c -> solicitudRepository
+                        .findByCalificacion_IdCalificacionAndEstadoSolicitud_EstadoSolicitudIgnoreCaseOrderByFechaRespuestaDesc(
+                                c.getIdCalificacion(), "APROBADA").stream())
+                .anyMatch(s -> s.getFechaRespuesta() != null && s.getFechaRespuesta().plusHours(48).isAfter(ahora));
+        if (autorizacionActiva)
+            throw new IllegalArgumentException("Esta evaluación ya cuenta con una autorización activa para modificar notas.");
 
         EstadoCalificacion borrador = estadoCalificacionRepository.findByEstadoCalificacion("BORRADOR")
                 .orElseThrow(() -> new IllegalStateException("Estado BORRADOR no configurado."));
@@ -193,8 +208,6 @@ public class GestionEvaluacionesService {
                 nueva.setFechaRegistro(ahora);
                 return calificacionRepository.save(nueva);
             });
-            if (solicitudRepository.existsByCalificacion_IdCalificacionAndEstadoSolicitud_EstadoSolicitudIgnoreCase(
-                    calificacion.getIdCalificacion(), "PENDIENTE")) continue;
             SolicitudCalificacion solicitud = new SolicitudCalificacion();
             solicitud.setCalificacion(calificacion);
             solicitud.setUsuarioSolicitante(docente);
@@ -232,12 +245,30 @@ public class GestionEvaluacionesService {
         solicitudRepository.saveAll(solicitudes);
         auditoriaService.registrarEvento("RESOLUCION_SOLICITUD_NOTA", "solicitudes_calificacion", solicitudes.get(0).getIdSolicitud(),
                 nuevoEstado + " solicitudes " + request.getIdsSolicitud());
-        solicitudes.stream().map(SolicitudCalificacion::getUsuarioSolicitante).distinct().forEach(docente -> {
-            String correo = docente.getPersona().getCorreoPersonal();
-            if (correo != null && !correo.isBlank()) emailService.enviarResultadoSolicitudNota(correo,
-                    docente.getPersona().getNombres() + " " + docente.getPersona().getApellidos(), nuevoEstado,
-                    request.getRespuesta(), request.getAprobar());
-        });
+        Map<Long, List<SolicitudCalificacion>> porEvaluacion = new LinkedHashMap<>();
+        for (SolicitudCalificacion solicitud : solicitudes) {
+            Long idEvaluacion = solicitud.getCalificacion().getEvaluacion().getIdEvaluacion();
+            porEvaluacion.computeIfAbsent(idEvaluacion, ignored -> new ArrayList<>()).add(solicitud);
+        }
+        for (List<SolicitudCalificacion> grupoSolicitudes : porEvaluacion.values()) {
+            SolicitudCalificacion primera = grupoSolicitudes.get(0);
+            Evaluacion evaluacion = primera.getCalificacion().getEvaluacion();
+            Docente docente = evaluacion.getGrupo().getDocente();
+            String correo = docente.getUsuario() == null ? null : docente.getUsuario().getCorreoInstitucional();
+            if (correo == null || correo.isBlank()) correo = docente.getPersona().getCorreoPersonal();
+            if (correo == null || correo.isBlank()) continue;
+            List<EmailService.EstudianteResolucion> incluidos = grupoSolicitudes.stream().map(s -> {
+                Estudiante estudiante = s.getCalificacion().getInscripcion().getMatricula().getEstudiante();
+                return new EmailService.EstudianteResolucion(estudiante.getCarnet(),
+                        estudiante.getPersona().getNombres() + " " + estudiante.getPersona().getApellidos());
+            }).toList();
+            emailService.enviarResolucionSolicitudesCalificacion(correo,
+                    docente.getPersona().getNombres() + " " + docente.getPersona().getApellidos(),
+                    evaluacion.getGrupo().getMateria().getNombreMateria(), evaluacion.getGrupo().getCodigoGrupo(),
+                    evaluacion.getGrupo().getCiclo().getCodigoCiclo(),
+                    evaluacion.getTipoEvaluacion().getTipoEvaluacion() + " " + evaluacion.getNumeroEvaluacion(),
+                    Boolean.TRUE.equals(request.getAprobar()), request.getRespuesta(), incluidos);
+        }
         return solicitudes.size();
     }
 

@@ -357,26 +357,6 @@ public class EmailService {
         }
     }
 
-    @Async
-    public void enviarResultadoSolicitudNota(String correoDestino, String nombreDocente, String estado,
-                                              String respuesta, boolean aprobada) {
-        try {
-            MimeMessage message = mailSender.createMimeMessage();
-            MimeMessageHelper helper = new MimeMessageHelper(message, true, "UTF-8");
-            helper.setTo(correoDestino);
-            helper.setSubject("Códice SRA - Solicitud de modificación de nota " + estado);
-            String instruccion = aprobada
-                    ? "La solicitud fue aprobada. Tienes 48 horas desde esta notificación para registrar o corregir las notas y publicarlas."
-                    : "La solicitud fue rechazada.";
-            String body = "<p>Hola <strong>" + nombreDocente + "</strong>,</p><p>" + instruccion + "</p>"
-                    + "<p><strong>Observación:</strong> " + (respuesta == null || respuesta.isBlank() ? "Sin observación." : respuesta) + "</p>";
-            helper.setText(body, true);
-            mailSender.send(message);
-        } catch (Exception e) {
-            log.error("No se pudo notificar resolución de solicitud a {}: {}", correoDestino, e.getMessage());
-        }
-    }
-
     public void enviarRecordatorioActivacionCiclo(
             String destinatario, String codigoCiclo, OffsetDateTime fechaActivacion) {
         String contenido = """
@@ -789,17 +769,67 @@ public class EmailService {
         }
     }
 
-    public void enviarResolucionSolicitudesCalificacion(String destinatario, String materia, String evaluacion,
-                                                         String decision, java.util.List<String> estudiantes,
-                                                         String observacion) {
-        SimpleMailMessage mensaje = new SimpleMailMessage();
-        mensaje.setTo(destinatario);
-        mensaje.setSubject("Resolución de solicitudes de modificación de calificaciones");
-        mensaje.setText("Se resolvieron solicitudes de modificación de calificaciones.\n\n"
-                + "Materia: " + materia + "\nEvaluación: " + evaluacion + "\nDecisión: " + decision
-                + "\n\nEstudiantes incluidos:\n- " + String.join("\n- ", estudiantes)
-                + "\n\nObservación administrativa:\n" + observacion);
-        mailSender.send(mensaje);
+    public void enviarResolucionSolicitudesCalificacion(String destinatario, String nombreDocente, String materia,
+            String grupo, String ciclo, String evaluacion, boolean aprobada, String observacion,
+            java.util.List<EstudianteResolucion> estudiantes) {
+        String titulo = aprobada ? "Solicitud de Modificación Aprobada" : "Solicitud de Modificación Rechazada";
+        String nombre = escaparHtml(nombreDocente);
+        String cicloEscapado = escaparHtml(ciclo);
+        String decision = aprobada ? "Aprobada (habilitada por 48 horas)" : "Rechazada";
+        String nota = observacion == null || observacion.isBlank() ? "Sin observación." : escaparHtml(observacion.trim());
+        StringBuilder filas = new StringBuilder();
+        if (estudiantes == null || estudiantes.isEmpty()) {
+            filas.append("<tr><td colspan=\"2\">No se incluyeron estudiantes.</td></tr>");
+        } else {
+            for (EstudianteResolucion estudiante : estudiantes) {
+                filas.append("<tr><td>").append(escaparHtml(estudiante.carnet())).append("</td><td>")
+                        .append(escaparHtml(estudiante.nombreCompleto())).append("</td></tr>");
+            }
+        }
+        String body = """
+                <h2>%s</h2>
+                <p>Estimado/a <strong>%s,</strong></p>
+                <p>Administración Académica ha emitido la resolución de su solicitud de modificación de calificaciones.</p>
+                <div class="highlight-box">
+                    <p><strong>Materia y Grupo:</strong> %s — %s (Ciclo académico: %s)</p>
+                    <p><strong>Evaluación:</strong> %s</p>
+                    <p><strong>Resolución:</strong> %s</p>
+                    <p><strong>Observación administrativa:</strong> %s</p>
+                    <p><strong>Estudiantes incluidos:</strong></p>
+                    <table style="width:100%%; border-collapse:collapse; background:#fff;">
+                        <thead><tr style="background:#f4f5f7;"><th style="text-align:left;padding:8px;border-bottom:1px solid #ddd;">Carnet</th>
+                        <th style="text-align:left;padding:8px;border-bottom:1px solid #ddd;">Nombre completo</th></tr></thead>
+                        <tbody>%s</tbody>
+                    </table>
+                </div>
+                <p>Atentamente,<br><strong>Administración Académica - UMA</strong></p>
+                """.formatted(escaparHtml(titulo), nombre, escaparHtml(materia), escaparHtml(grupo), cicloEscapado,
+                escaparHtml(evaluacion), escaparHtml(decision), nota, filas);
+        enviarCorreoInstitucionalHtml(destinatario, titulo, body);
     }
+
+    private void enviarCorreoInstitucionalHtml(String destinatario, String asunto, String bodyHtml) {
+        try {
+            MimeMessage message = mailSender.createMimeMessage();
+            MimeMessageHelper helper = new MimeMessageHelper(message, true, "UTF-8");
+            helper.setTo(destinatario);
+            helper.setSubject("Códice SRA - " + asunto);
+            helper.setText("""
+                    <!DOCTYPE html><html><head><meta charset="UTF-8"><style>%s</style></head><body>
+                    <div class="email-container">
+                        <div class="email-header"><img src="https://www.uma.edu.sv/regionales/san-miguel/assets/logo25.png" alt="Escudo UMA"></div>
+                        <div class="email-body">%s</div>
+                        <div class="email-footer">&copy; 2026 Universidad Modular Abierta (UMA). Todos los derechos reservados.</div>
+                    </div></body></html>
+                    """.formatted(CSS_BASE, bodyHtml), true);
+            mailSender.send(message);
+        } catch (MessagingException e) {
+            log.error("No se pudo enviar la resolución de solicitud a {}: {}", destinatario, e.getMessage());
+        }
+    }
+
+    private String escaparHtml(String value) { return HtmlUtils.htmlEscape(value == null ? "" : value); }
+
+    public record EstudianteResolucion(String carnet, String nombreCompleto) {}
 
 }
