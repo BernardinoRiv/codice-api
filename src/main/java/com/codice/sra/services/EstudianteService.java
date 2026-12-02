@@ -62,6 +62,7 @@ public class EstudianteService {
     private final ClaseRepository claseRepository;
     private final EvaluacionRepository evaluacionRepository;
     private final CargoEstudianteRepository cargoEstudianteRepository;
+    private final EstudianteBeneficioRepository estudianteBeneficioRepository;
 
     public EstudianteService(CicloRepository cicloRepository,
                              InscripcionRepository inscripcionRepository,
@@ -80,7 +81,8 @@ public class EstudianteService {
                              AsistenciaRepository asistenciaRepository,
                              ClaseRepository claseRepository,
                              EvaluacionRepository evaluacionRepository,
-                             CargoEstudianteRepository cargoEstudianteRepository) {
+                             CargoEstudianteRepository cargoEstudianteRepository,
+                             EstudianteBeneficioRepository estudianteBeneficioRepository) {
         this.cicloRepository = cicloRepository;
         this.inscripcionRepository = inscripcionRepository;
         this.calificacionRepository = calificacionRepository;
@@ -99,6 +101,7 @@ public class EstudianteService {
         this.claseRepository = claseRepository;
         this.evaluacionRepository = evaluacionRepository;
         this.cargoEstudianteRepository = cargoEstudianteRepository;
+        this.estudianteBeneficioRepository = estudianteBeneficioRepository;
     }
 
     @Transactional(readOnly = true)
@@ -263,8 +266,10 @@ public class EstudianteService {
 
     @Transactional(readOnly = true)
     public HistorialAcademicoDTO obtenerHistorialAcademico(Long idEstudiante) {
-        List<Inscripcion> inscripciones = inscripcionRepository.findAllByEstudianteId(idEstudiante);
+        return construirHistorialAcademico(inscripcionRepository.findAllByEstudianteId(idEstudiante));
+    }
 
+    private HistorialAcademicoDTO construirHistorialAcademico(List<Inscripcion> inscripciones) {
         String carreraEstudiante = "No asignada";
         if (!inscripciones.isEmpty()) {
             carreraEstudiante = inscripciones.get(0).getMatricula().getEstudianteCarrera().getCarreraSede().getCarrera().getNombreCarrera();
@@ -651,7 +656,8 @@ public class EstudianteService {
                                 ? estudiante.getPersona().getDistrito().getDepartamento().getNombre() : null,
 
                         estudiante.getPersona().getDistrito() != null
-                                ? estudiante.getPersona().getDistrito().getNombre() : null
+                                ? estudiante.getPersona().getDistrito().getNombre() : null,
+                        null
                 ))
                 .toList();
     }
@@ -709,6 +715,22 @@ public class EstudianteService {
             EstudianteCarrera trayectoria = trayectorias.get(carrera.getIdEstudianteCarrera());
             if (trayectoria != null) completarIndicadoresAcademicos(carrera, trayectoria);
         }
+        LocalDate hoy = LocalDate.now(ZoneId.of("America/El_Salvador"));
+        respuesta.setBeneficiosVigentes(estudianteBeneficioRepository.findAllByEstudiante_IdEstudiante(idEstudiante)
+                .stream()
+                .filter(asignacion -> {
+                    String estado = normalizar(asignacion.getEstadoBeneficioEstudiante().getEstadoBeneficioEstudiante());
+                    return "ACTIVA".equals(estado) || "ACTIVO".equals(estado);
+                })
+                .map(asignacion -> asignacion.getBeneficio())
+                .filter(beneficio -> Boolean.TRUE.equals(beneficio.getEstadoBeneficio().getActivo())
+                        && !hoy.isBefore(beneficio.getFechaInicio())
+                        && (beneficio.getFechaFin() == null || !hoy.isAfter(beneficio.getFechaFin())))
+                .distinct()
+                .map(beneficio -> new EstudianteListaResponseDTO.BeneficioVigente(
+                        beneficio.getBeneficio(), beneficio.getPorcentaje(), beneficio.getMonto(),
+                        beneficio.getCumMinimo(), beneficio.getFechaFin()))
+                .toList());
         return respuesta;
     }
 
@@ -728,6 +750,10 @@ public class EstudianteService {
         dto.setCiclosMatriculados(ciclosMatriculados.size());
 
         List<Inscripcion> inscripciones = inscripcionRepository.findByEstudianteCarreraId(trayectoria.getIdEstudianteCarrera());
+        HistorialAcademicoDTO historial = construirHistorialAcademico(inscripciones);
+        dto.setUnidadesValorativasCum(historial.getUvAcumuladas());
+        dto.setCumAcumulado(historial.getUvAcumuladas() > 0 ? historial.getCumAcumulado() : null);
+
         Set<Long> aprobadas = new HashSet<>();
         Set<Long> reprobadas = new HashSet<>();
         Set<Long> cursando = new HashSet<>();

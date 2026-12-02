@@ -26,21 +26,21 @@ public class PensumController {
 
 
     @PostMapping
-    @PreAuthorize("hasRole('ADMINISTRADOR')")
+    @PreAuthorize("hasRole('ADMINISTRADOR') or @permisosEmpleado.puede(authentication, 'pensum')")
     public ResponseEntity<PensumListadoDTO> crearPensum(@Valid @RequestBody PensumCrearDTO dto) {
         return ResponseEntity.status(HttpStatus.CREATED).body(pensumService.crearPensum(dto));
     }
 
 
     @PostMapping("/{idOrigen}/crear-version")
-    @PreAuthorize("hasRole('ADMINISTRADOR')")
+    @PreAuthorize("hasRole('ADMINISTRADOR') or @permisosEmpleado.puede(authentication, 'pensum')")
     public ResponseEntity<PensumListadoDTO> crearVersionDesdeExistente(@PathVariable Long idOrigen, @Valid @RequestBody PensumCrearDTO dto) {
         return ResponseEntity.status(HttpStatus.CREATED).body(pensumService.crearVersionDesdeExistente(idOrigen, dto));
     }
 
 
     @PutMapping("/{idPensum}/borrador")
-    @PreAuthorize("hasRole('ADMINISTRADOR')")
+    @PreAuthorize("hasRole('ADMINISTRADOR') or @permisosEmpleado.puede(authentication, 'pensum')")
     public ResponseEntity<PensumDetalleDTO> guardarBorrador(
             @PathVariable Long idPensum,
             @Valid @RequestBody PensumBorradorDTO dto) {
@@ -49,45 +49,45 @@ public class PensumController {
     }
 
     @PatchMapping("/{idPensum}/enviar-aprobacion")
-    @PreAuthorize("hasRole('ADMINISTRADOR')")
+    @PreAuthorize("hasRole('ADMINISTRADOR') or @permisosEmpleado.puede(authentication, 'pensum')")
     public ResponseEntity<PensumListadoDTO> enviarAprobacion(@PathVariable Long idPensum) {
         return ResponseEntity.ok(pensumService.enviarAprobacion(idPensum));
     }
 
 
     @PatchMapping("/{idPensum}/activar")
-    @PreAuthorize("hasRole('ADMINISTRADOR')")
+    @PreAuthorize("hasRole('ADMINISTRADOR') or @permisosEmpleado.puede(authentication, 'pensum')")
     public ResponseEntity<PensumListadoDTO> activarPensum(@PathVariable Long idPensum) {
         return ResponseEntity.ok(pensumService.activarPensum(idPensum));
     }
 
 
     @GetMapping
-    @PreAuthorize("hasRole('ADMINISTRADOR')")
+    @PreAuthorize("hasRole('ADMINISTRADOR') or @permisosEmpleado.puede(authentication, 'pensum')")
     public ResponseEntity<List<PensumListadoDTO>> listarTodos() {
         return ResponseEntity.ok(pensumService.listarTodos());
     }
 
     @GetMapping("/{idPensum}")
-    @PreAuthorize("hasRole('ADMINISTRADOR')")
+    @PreAuthorize("hasRole('ADMINISTRADOR') or @permisosEmpleado.puede(authentication, 'pensum')")
     public ResponseEntity<PensumDetalleDTO> obtenerDetalle(@PathVariable Long idPensum) {
         return ResponseEntity.ok(pensumService.obtenerDetalle(idPensum));
     }
 
     @GetMapping("/catalogos/materias")
-    @PreAuthorize("hasRole('ADMINISTRADOR')")
+    @PreAuthorize("hasRole('ADMINISTRADOR') or @permisosEmpleado.puede(authentication, 'pensum')")
     public ResponseEntity<List<PensumCatalogoMateriaDTO>> listarMateriasActivas() {
         return ResponseEntity.ok(pensumService.listarMateriasActivas());
     }
 
     @GetMapping("/catalogos/materias/{idMateria}/prerrequisitos")
-    @PreAuthorize("hasRole('ADMINISTRADOR')")
+    @PreAuthorize("hasRole('ADMINISTRADOR') or @permisosEmpleado.puede(authentication, 'pensum')")
     public ResponseEntity<List<PensumMateriaDetalleDTO.PrerrequisitoDTO>> obtenerPrerrequisitos(@PathVariable Long idMateria) {
         return ResponseEntity.ok(pensumService.obtenerPrerrequisitos(idMateria));
     }
 
     @DeleteMapping("/{idPensum}")
-    @PreAuthorize("hasRole('ADMINISTRADOR')")
+    @PreAuthorize("hasRole('ADMINISTRADOR') or @permisosEmpleado.puede(authentication, 'pensum')")
     public ResponseEntity<Void> eliminarPensum(@PathVariable Long idPensum) {
         pensumService.eliminarPensum(idPensum);
         return ResponseEntity.noContent().build();

@@ -105,7 +105,7 @@ public class CicloController {
     }
 
     @GetMapping
-    @PreAuthorize("hasAnyRole('ADMINISTRADOR', 'REGISTRO_ACADEMICO', 'FINANZAS', 'ESTUDIANTE')")
+    @PreAuthorize("hasAnyRole('ADMINISTRADOR', 'REGISTRO_ACADEMICO', 'FINANZAS', 'ESTUDIANTE') or @permisosEmpleado.puede(authentication, 'panel-administracion')")
     public ResponseEntity<List<Map<String, Object>>> listarTodosLosCiclos() {
         try {
             List<com.codice.sra.models.Ciclo> ciclos = cicloService.obtenerTodosLosCiclos();
@@ -134,7 +134,7 @@ public class CicloController {
     }
 
     @PutMapping("/{idCiclo}/programacion-activacion")
-    @PreAuthorize("hasRole('ADMINISTRADOR')")
+    @PreAuthorize("hasRole('ADMINISTRADOR') or @permisosEmpleado.puede(authentication, 'ciclos-planificacion')")
     public ResponseEntity<ProgramacionActivacionCicloResponseDTO> programarActivacion(
             @PathVariable Long idCiclo,
             @Valid @RequestBody ProgramarActivacionCicloRequestDTO request) {
@@ -150,7 +150,7 @@ public class CicloController {
     }
 
     @DeleteMapping("/{idCiclo}/programacion-activacion")
-    @PreAuthorize("hasRole('ADMINISTRADOR')")
+    @PreAuthorize("hasRole('ADMINISTRADOR') or @permisosEmpleado.puede(authentication, 'ciclos-planificacion')")
     public ResponseEntity<Void> cancelarProgramacionActivacion(@PathVariable Long idCiclo) {
         cicloService.cancelarProgramacionActivacion(idCiclo);
         return ResponseEntity.noContent().build();

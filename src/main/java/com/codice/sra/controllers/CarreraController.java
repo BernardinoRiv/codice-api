@@ -32,7 +32,7 @@ public class CarreraController {
     }
 
     @PostMapping
-    @PreAuthorize("hasAnyRole('ADMINISTRADOR')")
+    @PreAuthorize("hasAnyRole('ADMINISTRADOR') or @permisosEmpleado.puede(authentication, 'carreras')")
     @Operation(
             summary = "Registrar nueva carrera",
             description = "Crea una carrera en el catálogo institucional. El código mnemónico es generado automáticamente por el sistema."
@@ -57,7 +57,7 @@ public class CarreraController {
     }
 
     @PutMapping("/{idCarrera}")
-    @PreAuthorize("hasAnyRole('ADMINISTRADOR')")
+    @PreAuthorize("hasAnyRole('ADMINISTRADOR') or @permisosEmpleado.puede(authentication, 'carreras')")
     @Operation(
             summary = "Actualizar carrera existente (HU-ADM-05)",
             description = "Actualiza el nombre oficial, facultad o nivel académico de una carrera existente. El código institucional permanece inmutable."
@@ -80,7 +80,7 @@ public class CarreraController {
     }
 
     @PatchMapping("/{idCarrera}/desactivar")
-    @PreAuthorize("hasAnyRole('ADMINISTRADOR')")
+    @PreAuthorize("hasAnyRole('ADMINISTRADOR') or @permisosEmpleado.puede(authentication, 'carreras')")
     @Operation(
             summary = "Desactivar carrera académica",
             description = "Efectúa la baja lógica de una carrera transicionándola al estado INACTIVA. Requiere una justificación formal auditable."
@@ -103,7 +103,7 @@ public class CarreraController {
     }
 
     @PatchMapping("/{idCarrera}/reactivar")
-    @PreAuthorize("hasRole('ADMINISTRADOR')")
+    @PreAuthorize("hasRole('ADMINISTRADOR') or @permisosEmpleado.puede(authentication, 'carreras')")
     @Operation(summary = "Reactivar carrera académica", description = "Cambia el estado a ACTIVA para permitir nuevas ofertas. Conserva los registros existentes y exige justificación auditable.")
     @ApiResponses({
             @ApiResponse(responseCode = "204", description = "Carrera reactivada o ya activa"),
@@ -117,7 +117,7 @@ public class CarreraController {
     }
 
     @GetMapping("/administracion")
-    @PreAuthorize("hasRole('ADMINISTRADOR')")
+    @PreAuthorize("hasRole('ADMINISTRADOR') or @permisosEmpleado.puede(authentication, 'carreras')")
     @Operation(
             summary = "Listar todas las carreras para administración",
             description = "Incluye carreras activas, inactivas y en planificación, con sus sedes asociadas, independientemente de si tienen pensum vigente."

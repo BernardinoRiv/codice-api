@@ -11,7 +11,7 @@ import org.springframework.web.bind.annotation.*;
 
 @RestController
 @RequestMapping("/api/v1/finanzas/becados")
-@PreAuthorize("hasAnyRole('ADMINISTRADOR', 'FINANZAS')")
+@PreAuthorize("hasAnyRole('ADMINISTRADOR', 'FINANZAS') or @permisosEmpleado.puede(authentication, 'finanzas/becados')")
 public class BecadosController {
     private final BecadosService service;
     public BecadosController(BecadosService service) { this.service = service; }

@@ -181,6 +181,12 @@ public class PermisosEmpleado {
         String area = normalizar(empleado.getArea().getArea());
         String cargo = normalizar(empleado.getCargo().getCargo());
 
+        if ("ADMINISTRACION ACADEMICA".equals(area) && "COORDINADOR ACADEMICO".equals(cargo)) {
+            return List.of("panel-administracion", "oferta-academica", "ciclos-planificacion", "gestion-secciones",
+                    "carreras", "pensum", "materias", "auditoria", "aranceles", "facturas",
+                    "finanzas/becados", "calendario-evaluaciones");
+        }
+
         if (esAsignacionRegistrador(area, cargo)) {
             return empleado.getSede() == null ? List.of()
                     : List.of("registro-empleados", "registro-docente", "nuevo-ingreso",

@@ -33,14 +33,14 @@ public class EvaluacionController {
     }
 
     @GetMapping({"/solicitudes", "/solicitudes/modificacion"})
-    @PreAuthorize("hasAnyRole('ADMINISTRADOR','REGISTRO_ACADEMICO')")
+    @PreAuthorize("hasAnyRole('ADMINISTRADOR','REGISTRO_ACADEMICO') or @permisosEmpleado.puede(authentication, 'calendario-evaluaciones')")
     public ResponseEntity<List<EvaluacionService.SolicitudGrupoDTO>> listarSolicitudes(
             @RequestParam(defaultValue = "TODAS") String estado) {
         return ResponseEntity.ok(evaluacionService.listarSolicitudes(estado));
     }
 
     @PostMapping("/solicitudes/resolver")
-    @PreAuthorize("hasAnyRole('ADMINISTRADOR','REGISTRO_ACADEMICO')")
+    @PreAuthorize("hasAnyRole('ADMINISTRADOR','REGISTRO_ACADEMICO') or @permisosEmpleado.puede(authentication, 'calendario-evaluaciones')")
     public ResponseEntity<?> resolverSolicitudes(@RequestBody ResolverSolicitudesRequest request) {
         if (request == null || request.idsSolicitudes() == null || request.idsSolicitudes().isEmpty()
                 || request.observacion() == null || request.observacion().trim().length() < 5) {

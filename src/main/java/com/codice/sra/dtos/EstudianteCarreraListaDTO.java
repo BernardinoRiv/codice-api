@@ -27,6 +27,8 @@ public class EstudianteCarreraListaDTO {
     private Integer totalCiclosPensum;
     private BigDecimal porcentajeAvance;
     private Integer anioFinalizacionEstimado;
+    private BigDecimal cumAcumulado;
+    private Integer unidadesValorativasCum;
 
     public EstudianteCarreraListaDTO(Long idEstudianteCarrera, String nombreCarrera, String nombreSede,
                                      String estadoTrayectoria, LocalDate fechaInicio, LocalDate fechaFin) {

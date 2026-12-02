@@ -6,10 +6,12 @@ import com.codice.sra.dtos.DashboardDTO.DashboardSeccionesDTO;
 import com.codice.sra.services.DashboardService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
 @RequestMapping("/api/v1/dashboard")
+@PreAuthorize("hasRole('ADMINISTRADOR') or @permisosEmpleado.puede(authentication, 'panel-administracion')")
 public class DashboardController {
 
     @Autowired

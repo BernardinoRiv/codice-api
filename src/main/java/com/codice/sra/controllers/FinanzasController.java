@@ -66,7 +66,7 @@ public class FinanzasController {
         return ResponseEntity.ok(response);
     }
     @GetMapping("/estudiantes/{identificador}/estado-cuenta")
-    @PreAuthorize("hasRole('FINANZAS') or @permisosEmpleado.puede(authentication, 'pagos')")
+    @PreAuthorize("hasAnyRole('ADMINISTRADOR', 'FINANZAS') or @permisosEmpleado.puede(authentication, 'pagos', 'finanzas/becados')")
     public ResponseEntity<?> obtenerEstadoCuentaVentanilla(@PathVariable String identificador) {
         try {
             EstadoCuentaResponseDTO estadoCuenta = finanzasService.consultarEstadoCuentaPorCarnetODocumento(identificador);
@@ -115,7 +115,7 @@ public class FinanzasController {
     }
 
     @GetMapping("/ciclos/{idCiclo}/aranceles")
-    @PreAuthorize("hasRole('ADMINISTRADOR') or hasRole('FINANZAS')")
+    @PreAuthorize("hasRole('ADMINISTRADOR') or hasRole('FINANZAS') or @permisosEmpleado.puede(authentication, 'aranceles')")
     public ResponseEntity<List<Map<String, Object>>> listarArancelesDelCiclo(
             @PathVariable Long idCiclo,
             @RequestParam(required = false, defaultValue = "false") boolean soloActivos) {
@@ -123,7 +123,7 @@ public class FinanzasController {
     }
 
     @PutMapping("/aranceles/{idConcepto}")
-    @PreAuthorize("hasRole('ADMINISTRADOR') or hasRole('FINANZAS')")
+    @PreAuthorize("hasRole('ADMINISTRADOR') or hasRole('FINANZAS') or @permisosEmpleado.puede(authentication, 'aranceles')")
     public ResponseEntity<Map<String, Object>> actualizarPrecioArancel(
             @PathVariable Long idConcepto,
             @RequestParam BigDecimal nuevoMonto) {
@@ -140,7 +140,7 @@ public class FinanzasController {
     }
 
     @PatchMapping("/aranceles/{idConcepto}/estado")
-    @PreAuthorize("hasRole('ADMINISTRADOR') or hasRole('FINANZAS')")
+    @PreAuthorize("hasRole('ADMINISTRADOR') or hasRole('FINANZAS') or @permisosEmpleado.puede(authentication, 'aranceles')")
     public ResponseEntity<Map<String, Object>> cambiarEstadoArancel(
             @PathVariable Long idConcepto,
             @RequestBody(required = false) Map<String, Boolean> payload) {
@@ -158,7 +158,7 @@ public class FinanzasController {
     }
 
     @PostMapping("/ciclos/{idCiclo}/aranceles")
-    @PreAuthorize("hasRole('FINANZAS')")
+    @PreAuthorize("hasRole('FINANZAS') or @permisosEmpleado.puede(authentication, 'aranceles')")
     public ResponseEntity<Map<String, Object>> crearNuevoArancel(
             @PathVariable Long idCiclo,
             @RequestBody Map<String, Object> payload) {

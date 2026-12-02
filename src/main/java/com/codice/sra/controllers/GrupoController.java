@@ -145,7 +145,7 @@ public class GrupoController {
     }
 
     @PostMapping("/aperturar-extraordinaria")
-    @PreAuthorize("hasRole('ADMINISTRADOR')")
+    @PreAuthorize("hasRole('ADMINISTRADOR') or @permisosEmpleado.puede(authentication, 'oferta-academica')")
     @Operation(summary = "Abrir una sección adicional en un ciclo planificado o activo")
     public ResponseEntity<SeccionResponseDTO> aperturarSeccionExtraordinaria(
             @Valid @RequestBody AperturaSeccionRequestDTO request) {

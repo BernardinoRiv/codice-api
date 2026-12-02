@@ -5,6 +5,8 @@ import com.codice.sra.exceptions.GrupoException;
 import com.codice.sra.models.*;
 import com.codice.sra.repositories.*;
 import com.codice.sra.security.JwtService;
+import com.codice.sra.security.PermisosEmpleado;
+import org.springframework.security.core.context.SecurityContextHolder;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -40,6 +42,7 @@ public class GrupoService {
     private final AulaRepository aulaRepository;
     private final EstadoGrupoRepository estadoGrupoRepository;
     private final JwtService jwtService;
+    private final PermisosEmpleado permisosEmpleado;
     private final AuditoriaService auditoriaService;
 
     public List<InscripcionResponseDTO> obtenerInscripcionesConEstudiantes(Long idGrupo) {
@@ -242,7 +245,7 @@ public class GrupoService {
         return crearSeccionPorPlantilla(request, false);
     }
 
-    @PreAuthorize("hasRole('ADMINISTRADOR')")
+    @PreAuthorize("hasRole('ADMINISTRADOR') or @permisosEmpleado.puede(authentication, 'oferta-academica')")
     @Transactional(rollbackFor = Exception.class)
     public SeccionResponseDTO aperturarSeccionExtraordinaria(AperturaSeccionRequestDTO request) {
         return crearSeccionPorPlantilla(request, true);
@@ -261,7 +264,11 @@ public class GrupoService {
                 String rol = jwtService.extractRol(token);
                 Long idSedeToken = jwtService.extractIdSede(token);
 
-                if (!"ADMINISTRADOR".equalsIgnoreCase(rol)) {
+                var autenticacion = SecurityContextHolder.getContext().getAuthentication();
+                boolean puedeElegirSede = "ADMINISTRADOR".equalsIgnoreCase(rol)
+                        || permisosEmpleado.puede(autenticacion, "oferta-academica");
+
+                if (!puedeElegirSede) {
                     if (idSedeToken == null) {
                         throw GrupoException.reglaNegocio("El usuario no tiene una sede operativa asignada.");
                     }

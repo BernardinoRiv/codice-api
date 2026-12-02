@@ -16,7 +16,7 @@ import java.util.List;
 
 @RestController
 @RequestMapping("/api/v1/auditoria")
-@PreAuthorize("hasRole('ADMINISTRADOR')")
+@PreAuthorize("hasRole('ADMINISTRADOR') or @permisosEmpleado.puede(authentication, 'auditoria')")
 public class AuditoriaController {
     private final ConsultaAuditoriaService service;
 

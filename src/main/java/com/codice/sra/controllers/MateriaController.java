@@ -36,7 +36,7 @@ public class MateriaController {
     private final MateriaService materiaService;
 
     @GetMapping
-    @PreAuthorize("hasRole('ADMINISTRADOR')")
+    @PreAuthorize("hasRole('ADMINISTRADOR') or @permisosEmpleado.puede(authentication, 'materias')")
     public ResponseEntity<PagedModel<MateriaListadoDTO>> listar(
             @RequestParam(name = "busqueda", defaultValue = "") String busqueda,
             @RequestParam(name = "estado", required = false) Boolean estado,
@@ -47,13 +47,13 @@ public class MateriaController {
     }
 
     @GetMapping("/{idMateria}")
-    @PreAuthorize("hasRole('ADMINISTRADOR')")
+    @PreAuthorize("hasRole('ADMINISTRADOR') or @permisosEmpleado.puede(authentication, 'materias')")
     public ResponseEntity<MateriaDetalleDTO> obtenerDetalle(@PathVariable Long idMateria) {
         return ResponseEntity.ok(materiaService.obtenerDetalle(idMateria));
     }
 
     @PostMapping
-    @PreAuthorize("hasRole('ADMINISTRADOR')")
+    @PreAuthorize("hasRole('ADMINISTRADOR') or @permisosEmpleado.puede(authentication, 'materias')")
     public ResponseEntity<MateriaDetalleDTO> crear(@Valid @RequestBody MateriaCrearDTO dto) {
         MateriaDetalleDTO materia = materiaService.crear(dto);
         URI ubicacion = ServletUriComponentsBuilder.fromCurrentRequest()
@@ -65,21 +65,21 @@ public class MateriaController {
     }
 
     @PutMapping("/{idMateria}")
-    @PreAuthorize("hasRole('ADMINISTRADOR')")
+    @PreAuthorize("hasRole('ADMINISTRADOR') or @permisosEmpleado.puede(authentication, 'materias')")
     public ResponseEntity<MateriaDetalleDTO> actualizar(
             @PathVariable Long idMateria, @Valid @RequestBody MateriaActualizarDTO dto) {
         return ResponseEntity.ok(materiaService.actualizar(idMateria, dto));
     }
 
     @PatchMapping("/{idMateria}/estado")
-    @PreAuthorize("hasRole('ADMINISTRADOR')")
+    @PreAuthorize("hasRole('ADMINISTRADOR') or @permisosEmpleado.puede(authentication, 'materias')")
     public ResponseEntity<MateriaDetalleDTO> cambiarEstado(
             @PathVariable Long idMateria, @Valid @RequestBody MateriaEstadoDTO dto) {
         return ResponseEntity.ok(materiaService.cambiarEstado(idMateria, dto.estadoMateria()));
     }
 
     @PutMapping("/{idMateria}/prerrequisitos")
-    @PreAuthorize("hasRole('ADMINISTRADOR')")
+    @PreAuthorize("hasRole('ADMINISTRADOR') or @permisosEmpleado.puede(authentication, 'materias')")
     public ResponseEntity<MateriaDetalleDTO> reemplazarPrerrequisitos(
             @PathVariable Long idMateria, @Valid @RequestBody MateriaPrerrequisitosDTO dto) {
         return ResponseEntity.ok(
