@@ -3,12 +3,12 @@ package com.codice.sra.security;
 import com.codice.sra.models.Empleado;
 import com.codice.sra.models.Usuario;
 import com.codice.sra.repositories.DocenteRepository;
+import com.codice.sra.repositories.EmpleadoRepository;
 import com.codice.sra.repositories.EstudianteCarreraRepository;
 import com.codice.sra.repositories.EstudianteRepository;
 import lombok.RequiredArgsConstructor;
-import com.codice.sra.repositories.EmpleadoRepository;
-import org.springframework.security.core.Authentication;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -24,7 +24,6 @@ import java.util.Optional;
 public class PermisosEmpleado {
 
     private final EmpleadoRepository empleadoRepository;
-
     private final DocenteRepository docenteRepository;
     private final EstudianteRepository estudianteRepository;
     private final EstudianteCarreraRepository estudianteCarreraRepository;
@@ -38,12 +37,17 @@ public class PermisosEmpleado {
     @Transactional(readOnly = true)
     public AlcanceRecaudacion alcanceRecaudacion(Authentication authentication) {
         return empleadoAutenticado(authentication)
-                .filter(e -> e.getArea() != null && e.getCargo() != null
-                        && "FINANZAS".equals(normalizar(e.getArea().getArea()))
-                        && "ASISTENTE FINANCIERO".equals(normalizar(e.getCargo().getCargo())))
+                .filter(empleado -> empleado.getArea() != null && empleado.getCargo() != null)
+                .filter(empleado -> "FINANZAS".equals(normalizar(empleado.getArea().getArea())))
+                .filter(empleado -> {
+                    String cargo = normalizar(empleado.getCargo().getCargo());
+                    return "CAJERO".equals(cargo) || "ASISTENTE FINANCIERO".equals(cargo);
+                })
                 .map(Empleado::getSede)
                 .map(sede -> new AlcanceRecaudacion(sede.getIdSede(), sede.getNombreSede()))
-                .orElseThrow(() -> new AccessDeniedException("El reporte requiere un asistente financiero con sede asignada."));
+                .orElseThrow(() -> new AccessDeniedException(
+                        "El reporte requiere un cajero o asistente financiero del área de Finanzas con sede asignada."
+                ));
     }
 
     public record AlcanceRecaudacion(Long idSede, String nombreSede) {}
@@ -58,9 +62,11 @@ public class PermisosEmpleado {
 
     public Long sedeConsulta(Authentication authentication, String vista) {
         if (authentication.getAuthorities().stream()
-                .anyMatch(a -> "ROLE_ADMINISTRADOR".equals(a.getAuthority()) || "ROLE_ADMIN".equals(a.getAuthority()))) {
+                .anyMatch(a -> "ROLE_ADMINISTRADOR".equals(a.getAuthority())
+                        || "ROLE_ADMIN".equals(a.getAuthority()))) {
             return null;
         }
+
         return empleadoAutenticado(authentication)
                 .filter(empleado -> vistas(empleado).contains(vista))
                 .map(Empleado::getSede)
@@ -74,11 +80,14 @@ public class PermisosEmpleado {
     }
 
     @Transactional(readOnly = true)
-    public boolean puedeEditarEmpleado(Authentication autenticacion, Long idEmpleado, Long idSede, Long idArea, Long idCargo) {
+    public boolean puedeEditarEmpleado(
+            Authentication autenticacion, Long idEmpleado, Long idSede, Long idArea, Long idCargo) {
         return empleadoDeSede(autenticacion, idEmpleado)
                 .filter(empleado -> Objects.equals(empleado.getSede().getIdSede(), idSede))
-                .filter(empleado -> empleado.getArea() != null && Objects.equals(empleado.getArea().getIdArea(), idArea))
-                .filter(empleado -> empleado.getCargo() != null && Objects.equals(empleado.getCargo().getIdCargo(), idCargo))
+                .filter(empleado -> empleado.getArea() != null
+                        && Objects.equals(empleado.getArea().getIdArea(), idArea))
+                .filter(empleado -> empleado.getCargo() != null
+                        && Objects.equals(empleado.getCargo().getIdCargo(), idCargo))
                 .isPresent();
     }
 
@@ -114,20 +123,25 @@ public class PermisosEmpleado {
     @Transactional(readOnly = true)
     public boolean puedeRestablecer(Authentication autenticacion, Usuario usuario) {
         Long idUsuario = usuario.getIdUsuario();
+
         return switch (usuario.getRol().getRol().toUpperCase(Locale.ROOT)) {
             case "EMPLEADO" -> empleadoRepository.findByUsuarioIdUsuario(idUsuario)
-                    .filter(empleado -> puedeEditarEmpleado(autenticacion, empleado.getIdEmpleado())).isPresent();
+                    .filter(empleado -> puedeEditarEmpleado(autenticacion, empleado.getIdEmpleado()))
+                    .isPresent();
             case "DOCENTE" -> docenteRepository.findByUsuarioIdUsuario(idUsuario)
-                    .filter(docente -> puedeEditarDocente(autenticacion, docente.getIdDocente())).isPresent();
+                    .filter(docente -> puedeEditarDocente(autenticacion, docente.getIdDocente()))
+                    .isPresent();
             case "ESTUDIANTE" -> estudianteRepository.findByUsuarioIdUsuario(idUsuario)
-                    .filter(estudiante -> puedeEditarEstudiante(autenticacion, estudiante.getIdEstudiante())).isPresent();
+                    .filter(estudiante -> puedeEditarEstudiante(autenticacion, estudiante.getIdEstudiante()))
+                    .isPresent();
             default -> false;
         };
     }
 
     private Optional<Long> sedeRegistrador(Authentication autenticacion) {
         return empleadoAutenticado(autenticacion)
-                .filter(empleado -> empleado.getUsuario() != null && tieneRol(empleado.getUsuario(), "EMPLEADO"))
+                .filter(empleado -> empleado.getUsuario() != null
+                        && tieneRol(empleado.getUsuario(), "EMPLEADO"))
                 .filter(empleado -> empleado.getArea() != null && empleado.getCargo() != null
                         && esAsignacionRegistrador(empleado.getArea().getArea(), empleado.getCargo().getCargo()))
                 .map(Empleado::getSede)
@@ -139,15 +153,18 @@ public class PermisosEmpleado {
     }
 
     private boolean tieneRol(Usuario usuario, String rol) {
-        return usuario == null || (usuario.getRol() != null && rol.equalsIgnoreCase(usuario.getRol().getRol()));
+        return usuario == null
+                || (usuario.getRol() != null && rol.equalsIgnoreCase(usuario.getRol().getRol()));
     }
 
     private Optional<Empleado> empleadoAutenticado(Authentication authentication) {
-        if (authentication == null || !(authentication.getPrincipal() instanceof Long idUsuario)
+        if (authentication == null
+                || !(authentication.getPrincipal() instanceof Long idUsuario)
                 || authentication.getAuthorities().stream()
-                    .noneMatch(autoridad -> "ROLE_EMPLEADO".equals(autoridad.getAuthority()))) {
+                        .noneMatch(autoridad -> "ROLE_EMPLEADO".equals(autoridad.getAuthority()))) {
             return Optional.empty();
         }
+
         return empleadoRepository.findByUsuarioIdUsuario(idUsuario);
     }
 
@@ -181,6 +198,7 @@ public class PermisosEmpleado {
 
     private static String normalizar(String valor) {
         if (valor == null) return "";
+
         return Normalizer.normalize(valor.strip(), Normalizer.Form.NFD)
                 .replaceAll("\\p{M}", "")
                 .replaceAll("\\s+", " ")
