@@ -10,7 +10,7 @@ import java.math.BigDecimal;
 import java.util.List;
 
 public record MateriaCrearDTO(
-        @NotBlank @Size(max = 20) String codigoMateria,
+        @Size(max = 20) String codigoMateria,
         @NotBlank @Size(max = 150) String nombreMateria,
         @NotNull @Positive @Digits(integer = 2, fraction = 2) BigDecimal unidadesValorativas,
         List<@NotNull @Positive Long> idsPrerrequisitos

@@ -53,7 +53,6 @@ public class MateriaService {
 
     @Transactional
     public MateriaDetalleDTO crear(MateriaCrearDTO dto) {
-        String codigo = dto.codigoMateria().strip();
         String nombre = dto.nombreMateria().strip();
         List<Long> idsPrerrequisitos = dto.idsPrerrequisitos() == null
                 ? List.of()
@@ -64,6 +63,13 @@ public class MateriaService {
         }
 
         bloquearEscrituras();
+
+        String codigo = dto.codigoMateria();
+        if (codigo == null || codigo.isBlank()) {
+            codigo = generarCodigoMateria(nombre);
+        } else {
+            codigo = codigo.strip();
+        }
 
         if (materiaRepository.existsByCodigoMateriaIgnoreCase(codigo)) {
             throw new DuplicateResourceException("Ya existe una materia con código: " + codigo);
@@ -175,6 +181,26 @@ public class MateriaService {
         materia.getPrerrequisitos().clear();
         materia.getPrerrequisitos().addAll(requisitos);
         return obtenerDetalle(idMateria);
+    }
+
+    private String generarCodigoMateria(String nombre) {
+        String base = Normalizer.normalize(nombre, Normalizer.Form.NFD)
+                .replaceAll("\\p{M}+", "")
+                .replaceAll("([A-Za-z0-9])[A-Za-z0-9]*|[^A-Za-z0-9]+", "$1")
+                .toUpperCase(Locale.ROOT);
+        base = base.isEmpty() ? "MAT" : base.substring(0, Math.min(20, base.length()));
+
+        String codigo = base;
+        long consecutivo = 0;
+        while (materiaRepository.existsByCodigoMateriaIgnoreCase(codigo)) {
+            StringBuilder sufijo = new StringBuilder();
+            for (long valor = ++consecutivo; valor > 0; valor = (valor - 1) / 26) {
+                sufijo.append((char) ('A' + (valor - 1) % 26));
+            }
+            codigo = base.substring(0, Math.min(base.length(), 20 - sufijo.length()))
+                    + sufijo.reverse();
+        }
+        return codigo;
     }
 
     private void bloquearEscrituras() {
